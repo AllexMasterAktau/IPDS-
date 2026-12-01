@@ -355,7 +355,8 @@ export const AnalystDialogue: React.FC<AnalystDialogueProps> = ({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="space-y-1 leading-snug">
             <div className="text-xs text-[#5C6066]">
-              {regionLabel} · {displayCurrency}
+              {regionLabel}
+              {project.category ? ` · ${project.category}` : ''} · {displayCurrency}
               {baseCurrency !== displayCurrency ? ` (${baseCurrency})` : ''} · {project.fullName} (
               {project.email})
             </div>

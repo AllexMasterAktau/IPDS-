@@ -525,11 +525,11 @@ export async function verifyCreatorCredentials(
   const expectedEmail = getAdminEmail();
 
   if (!normalizedEmail || !timingSafeEqualStrings(normalizedEmail, expectedEmail)) {
-    return { ok: false, error: 'Неверный E-mail создателя площадки или ключ администратора.' };
+    return { ok: false, error: 'Неверный E-mail разработчика или ключ администратора.' };
   }
 
   if (!trimmedKey) {
-    return { ok: false, error: 'Неверный E-mail создателя площадки или ключ администратора.' };
+    return { ok: false, error: 'Неверный E-mail разработчика или ключ администратора.' };
   }
 
   const envAdminKey = readViteEnv('VITE_ADMIN_KEY');
@@ -538,7 +538,7 @@ export async function verifyCreatorCredentials(
     : timingSafeEqualStrings(await sha256Hex(trimmedKey), FALLBACK_ADMIN_KEY_SHA256);
 
   if (!keyMatches) {
-    return { ok: false, error: 'Неверный E-mail создателя площадки или ключ администратора.' };
+    return { ok: false, error: 'Неверный E-mail разработчика или ключ администратора.' };
   }
 
   return { ok: true };
@@ -561,7 +561,7 @@ export async function fetchAllSharedAnalysesAsCreator(
       ok: false,
       configured: isFirestoreConfigured(),
       projects: [],
-      error: 'Укажите E-mail создателя и ключ администратора.',
+      error: 'Укажите E-mail разработчика и ключ администратора.',
     };
   }
 
@@ -571,7 +571,7 @@ export async function fetchAllSharedAnalysesAsCreator(
       ok: false,
       configured: isFirestoreConfigured(),
       projects: [],
-      error: authCheck.error || 'Неверный E-mail создателя площадки или ключ администратора.',
+      error: authCheck.error || 'Неверный E-mail разработчика или ключ администратора.',
     };
   }
 
@@ -845,7 +845,7 @@ export async function fetchAllUsersAsCreator(
       ok: false,
       configured: isFirestoreConfigured(),
       users: [],
-      error: 'Укажите E-mail создателя и ключ администратора.',
+      error: 'Укажите E-mail разработчика и ключ администратора.',
     };
   }
 
@@ -855,7 +855,7 @@ export async function fetchAllUsersAsCreator(
       ok: false,
       configured: isFirestoreConfigured(),
       users: [],
-      error: authCheck.error || 'Неверный E-mail создателя площадки или ключ администратора.',
+      error: authCheck.error || 'Неверный E-mail разработчика или ключ администратора.',
     };
   }
 

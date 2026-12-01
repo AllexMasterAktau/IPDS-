@@ -309,8 +309,9 @@ export const ReportView: React.FC<ReportViewProps> = ({
             </a>
           )}
           <div className="text-xs text-[#5C6066] leading-snug break-words [overflow-wrap:anywhere]">
-            {regionLabel} · {displayCurrency} ({displaySymbol}) · {t.report.initiator}:{' '}
-            {project.fullName}
+            {regionLabel}
+            {project.category ? ` · ${project.category}` : ''} · {displayCurrency} ({displaySymbol}) ·{' '}
+            {t.report.initiator}: {project.fullName}
             {project.okedCode ? ` · ОКЭД ${project.okedCode}` : ''}
             {hasOverrides ? ` · ${t.report.manuallyRecalculated}` : ''}
             {fxNoteText}
@@ -1060,8 +1061,10 @@ export const ReportView: React.FC<ReportViewProps> = ({
               </div>
               <div className="text-lg font-bold mt-1 leading-snug">{project.projectName}</div>
               <div className="text-xs text-slate-300 mt-1 leading-snug">
-                {t.report.pdfRegion}: {regionLabel} · {t.report.pdfCurrency}: {displayCurrency} (
-                {displaySymbol}) · {t.report.pdfInitiator}: {project.fullName} ({project.email})
+                {t.report.pdfRegion}: {regionLabel}
+                {project.category ? ` · ${t.report.pdfCategory}: ${project.category}` : ''} ·{' '}
+                {t.report.pdfCurrency}: {displayCurrency} ({displaySymbol}) · {t.report.pdfInitiator}:{' '}
+                {project.fullName} ({project.email})
                 {project.okedCode ? ` · ОКЭД: ${project.okedCode}` : ''}
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">

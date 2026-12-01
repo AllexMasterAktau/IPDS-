@@ -198,7 +198,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         sharePct: totalProjects > 0 ? Math.round((count / totalProjects) * 100) : 0,
       }))
       .sort((a, b) => b.count - a.count)
-      .slice(0, 6);
+      .slice(0, 18);
 
     const avgPaybackMonths =
       paybackCount > 0 ? Math.round((paybackSum / paybackCount) * 10) / 10 : null;

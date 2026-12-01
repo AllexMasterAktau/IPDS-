@@ -556,7 +556,9 @@ export async function buildBinaryReportPdfBytes(
   const memoLines = wrapLines(t.report.pdfMemorandum, headerRightMaxW, 8, true);
   const titleLines = wrapLines(project.projectName, headerRightMaxW, 12.5, true);
   const metaLine1 =
-    `${t.report.pdfRegion}: ${regionLabel} · ${t.report.pdfCurrency}: ${displayCurrency} (${displaySymbol})` +
+    `${t.report.pdfRegion}: ${regionLabel}` +
+    (project.category ? ` · ${t.report.pdfCategory}: ${project.category}` : '') +
+    ` · ${t.report.pdfCurrency}: ${displayCurrency} (${displaySymbol})` +
     (project.okedCode ? ` · ОКЭД: ${project.okedCode}` : '');
   const metaLine2 = `${t.report.pdfInitiator}: ${project.fullName} (${project.email})`;
   const exportDateStr = new Date().toLocaleDateString(

@@ -46,7 +46,8 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
   const [projectName, setProjectName] = useState('');
   const [region, setRegion] = useState<RegionPreset>('Казахстан');
   const [customRegion, setCustomRegion] = useState('');
-  const [category, setCategory] = useState('');
+  const [categorySelect, setCategorySelect] = useState('');
+  const [customCategory, setCustomCategory] = useState('');
   const [businessScope, setBusinessScope] = useState('');
   const [activityType, setActivityType] = useState('');
   const [okedCode, setOkedCode] = useState('');
@@ -150,6 +151,9 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
       normalizedEmail
     );
 
+    const resolvedCategory =
+      (categorySelect === '__custom__' ? customCategory : categorySelect).trim() || undefined;
+
     const savedProject: ProjectRecord = matchedExisting
       ? mergeProjectUpdate(matchedExisting, {
           fullName: fullName.trim(),
@@ -157,7 +161,7 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
           projectName: trimmedName,
           region,
           customRegion: region === 'Свой вариант' ? customRegion.trim() : undefined,
-          category: category.trim() || undefined,
+          category: resolvedCategory,
           businessScope: businessScope.trim() || undefined,
           activityType: activityType.trim() || undefined,
           okedCode: okedCode.trim() || undefined,
@@ -175,7 +179,7 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
           projectName: trimmedName,
           region,
           customRegion: region === 'Свой вариант' ? customRegion.trim() : undefined,
-          category: category.trim() || undefined,
+          category: resolvedCategory,
           businessScope: businessScope.trim() || undefined,
           activityType: activityType.trim() || undefined,
           okedCode: okedCode.trim() || undefined,
@@ -219,7 +223,8 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
     setFullName('');
     setProjectName('');
     setCustomRegion('');
-    setCategory('');
+    setCategorySelect('');
+    setCustomCategory('');
     setBusinessScope('');
     setActivityType('');
     setOkedCode('');
@@ -416,19 +421,28 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
                 <label className="block text-xs font-medium text-[#3A3D42] mb-1.5">
                   {t.createModal.labelCategory}
                 </label>
-                <input
-                  type="text"
-                  list="ipds-categories"
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                  placeholder={t.createModal.placeholderCategory}
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#FFFFFF] border border-[#E5E0D5] focus:border-[#B88B4A] focus:outline-none text-sm text-[#1E2022] placeholder:text-[#8B8F96]"
-                />
-                <datalist id="ipds-categories">
+                <select
+                  value={categorySelect}
+                  onChange={(e) => setCategorySelect(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#FFFFFF] border border-[#E5E0D5] focus:border-[#B88B4A] focus:outline-none text-sm text-[#1E2022]"
+                >
+                  <option value="">{t.createModal.placeholderCategory}</option>
                   {t.createModal.categories.map((cat) => (
-                    <option key={cat} value={cat} />
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
                   ))}
-                </datalist>
+                  <option value="__custom__">{t.createModal.categoryCustomOption}</option>
+                </select>
+                {categorySelect === '__custom__' && (
+                  <input
+                    type="text"
+                    value={customCategory}
+                    onChange={(e) => setCustomCategory(e.target.value)}
+                    placeholder={t.createModal.placeholderCustomCategory}
+                    className="mt-2 w-full px-3.5 py-2.5 rounded-lg bg-[#FFFFFF] border border-[#E5E0D5] focus:border-[#B88B4A] focus:outline-none text-sm text-[#1E2022] placeholder:text-[#8B8F96]"
+                  />
+                )}
               </div>
 
               <div>

@@ -133,8 +133,8 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
     if (!isCreatorEmail(trimmedEmail)) {
       setError(
         language === 'en'
-          ? `Creator access is restricted to ${adminEmail}.`
-          : `Доступ создателя разрешён только для ${adminEmail}.`
+          ? `Developer access is restricted to ${adminEmail}.`
+          : `Доступ разработчика разрешён только для ${adminEmail}.`
       );
       return;
     }
@@ -149,8 +149,8 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
       if (!credCheck.ok) {
         setError(
           language === 'en'
-            ? 'Invalid creator E-mail or administrator key.'
-            : credCheck.error || 'Неверный E-mail создателя или ключ администратора.'
+            ? 'Invalid developer E-mail or administrator key.'
+            : credCheck.error || 'Неверный E-mail разработчика или ключ администратора.'
         );
         return;
       }
@@ -168,8 +168,8 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
           setError(
             res.error ||
               (language === 'en'
-                ? 'Invalid creator E-mail or administrator key.'
-                : 'Неверный E-mail создателя или ключ администратора.')
+                ? 'Invalid developer E-mail or administrator key.'
+                : 'Неверный E-mail разработчика или ключ администратора.')
           );
           return;
         }

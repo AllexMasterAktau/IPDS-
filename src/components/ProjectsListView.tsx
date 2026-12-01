@@ -313,7 +313,8 @@ export const ProjectsListView: React.FC<ProjectsListViewProps> = ({
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div className="space-y-1 min-w-0 leading-snug">
                   <div className="text-xs text-[#5C6066]">
-                    {regionLabel} · {displayCurrency}
+                    {regionLabel}
+                    {proj.category ? ` · ${proj.category}` : ''} · {displayCurrency}
                     {baseCurrency !== displayCurrency ? ` (${baseCurrency})` : ''} · {proj.fullName} ·{' '}
                     <span className="font-mono-tabular">
                       {new Date(proj.updatedAt).toLocaleDateString(
