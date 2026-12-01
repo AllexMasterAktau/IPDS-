@@ -218,6 +218,10 @@ export interface UserSession {
 export interface AdminUserSummary {
   email: string;
   createdAt: string;
+  lastActivityAt: string;
   projectCount: number;
+  hasLoggedIn: boolean;
+  hasProjects: boolean;
+  fullName?: string;
 }
 

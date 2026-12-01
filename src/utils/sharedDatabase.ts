@@ -13,6 +13,7 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import type {
+  AdminUserSummary,
   DialogueMessage,
   FinancialInputs,
   ProjectAnalysis,
@@ -26,6 +27,8 @@ const FALLBACK_ADMIN_KEY_SHA256 =
   '2dcdba3b101fd3e530f79fa6178e6471a6dea8c19f44fde9ea78c4998cab1069';
 
 export const FIRESTORE_COLLECTION_ANALYSES = 'ipds_shared_analyses';
+export const FIRESTORE_COLLECTION_USERS = 'ipds_users';
+const LS_LOCAL_USERS_REGISTRY = 'ipds_users_registry_v1';
 
 export interface FirebaseEnvConfig {
   apiKey: string;
@@ -635,5 +638,279 @@ export async function deleteSharedAnalysis(
   } catch (err) {
     logFirestoreError(err, OperationType.DELETE, `${FIRESTORE_COLLECTION_ANALYSES}/${projectId}`);
     return false;
+  }
+}
+
+// ============================================================================
+// Учёт уникальных пользователей (входы по E-mail и создание проектов)
+// ============================================================================
+export interface SharedUserDoc {
+  email: string;
+  firstLoginAt?: string;
+  lastActivityAt?: string;
+  projectsCount?: number;
+  hasLoggedIn?: boolean;
+  hasProjects?: boolean;
+  status?: 'logged_in_only' | 'created_projects';
+  fullName?: string;
+  updatedAt?: string;
+}
+
+function userDocIdFromEmail(email: string): string {
+  return email
+    .trim()
+    .toLowerCase()
+    .replace(/[\/#?[\]\s]/g, '_')
+    .slice(0, 160);
+}
+
+function pickEarlierIso(a?: string, b?: string): string {
+  const ta = a ? new Date(a).getTime() : Number.NaN;
+  const tb = b ? new Date(b).getTime() : Number.NaN;
+  if (Number.isFinite(ta) && Number.isFinite(tb)) {
+    return ta <= tb ? (a as string) : (b as string);
+  }
+  if (Number.isFinite(ta)) return a as string;
+  if (Number.isFinite(tb)) return b as string;
+  return new Date().toISOString();
+}
+
+function pickLaterIso(a?: string, b?: string): string {
+  const ta = a ? new Date(a).getTime() : Number.NaN;
+  const tb = b ? new Date(b).getTime() : Number.NaN;
+  if (Number.isFinite(ta) && Number.isFinite(tb)) {
+    return ta >= tb ? (a as string) : (b as string);
+  }
+  if (Number.isFinite(ta)) return a as string;
+  if (Number.isFinite(tb)) return b as string;
+  return new Date().toISOString();
+}
+
+function hydrateUserRow(raw: SharedUserDoc): AdminUserSummary | null {
+  const email = (raw.email || '').trim().toLowerCase();
+  if (!email || !email.includes('@')) return null;
+  const projectCount = Math.max(0, Math.floor(Number(raw.projectsCount) || 0));
+  const firstLoginAt = raw.firstLoginAt || raw.lastActivityAt || raw.updatedAt || new Date().toISOString();
+  const lastActivityAt = raw.lastActivityAt || raw.updatedAt || firstLoginAt;
+  const hasProjects = Boolean(raw.hasProjects || raw.status === 'created_projects' || projectCount > 0);
+  const hasLoggedIn = Boolean(raw.hasLoggedIn ?? true);
+
+  return {
+    email,
+    createdAt: firstLoginAt,
+    lastActivityAt,
+    projectCount,
+    hasLoggedIn,
+    hasProjects,
+    fullName: raw.fullName?.trim() || undefined,
+  };
+}
+
+function readLocalUsersMap(): Record<string, SharedUserDoc> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(LS_LOCAL_USERS_REGISTRY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, SharedUserDoc>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalUsersMap(map: Record<string, SharedUserDoc>): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(LS_LOCAL_USERS_REGISTRY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function readLocalUsersRegistry(): AdminUserSummary[] {
+  const map = readLocalUsersMap();
+  return Object.values(map)
+    .map(hydrateUserRow)
+    .filter((u): u is AdminUserSummary => Boolean(u))
+    .sort((a, b) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime());
+}
+
+/**
+ * Записывает или обновляет запись пользователя (локально и в Firestore `ipds_users`)
+ * при входе по E-mail или при создании/сохранении проекта.
+ */
+export async function recordUserActivity(params: {
+  email: string;
+  fullName?: string;
+  event: 'login' | 'project_saved';
+  knownProjectsCount?: number;
+}): Promise<void> {
+  const normalized = (params.email || '').trim().toLowerCase();
+  if (!normalized || !normalized.includes('@')) return;
+
+  const nowIso = new Date().toISOString();
+  const localMap = readLocalUsersMap();
+  const prevLocal = localMap[normalized];
+
+  const baseCount = Math.max(
+    0,
+    Math.floor(Number(prevLocal?.projectsCount) || 0),
+    Math.floor(Number(params.knownProjectsCount) || 0),
+    params.event === 'project_saved' ? 1 : 0
+  );
+  const baseHasProjects = Boolean(
+    prevLocal?.hasProjects || params.event === 'project_saved' || baseCount > 0
+  );
+
+  const nextLocalDoc: SharedUserDoc = {
+    email: normalized,
+    firstLoginAt: pickEarlierIso(prevLocal?.firstLoginAt, nowIso),
+    lastActivityAt: pickLaterIso(prevLocal?.lastActivityAt, nowIso),
+    projectsCount: baseCount,
+    hasLoggedIn: true,
+    hasProjects: baseHasProjects,
+    status: baseHasProjects ? 'created_projects' : 'logged_in_only',
+    ...(params.fullName?.trim()
+      ? { fullName: params.fullName.trim() }
+      : prevLocal?.fullName
+      ? { fullName: prevLocal.fullName }
+      : {}),
+    updatedAt: nowIso,
+  };
+
+  localMap[normalized] = nextLocalDoc;
+  writeLocalUsersMap(localMap);
+
+  const db = getFirestoreDb();
+  if (!db) return;
+
+  const docId = userDocIdFromEmail(normalized);
+  const docRef = doc(db, FIRESTORE_COLLECTION_USERS, docId);
+  try {
+    let remotePrev: SharedUserDoc | null = null;
+    try {
+      const snap = await getDoc(docRef);
+      if (snap.exists()) {
+        remotePrev = snap.data() as SharedUserDoc;
+      }
+    } catch {
+      // Если чтение запрещено правилами, всё равно пытаемся обновить
+    }
+
+    const mergedCount = Math.max(
+      baseCount,
+      Math.floor(Number(remotePrev?.projectsCount) || 0)
+    );
+    const mergedHasProjects = Boolean(
+      baseHasProjects || remotePrev?.hasProjects || mergedCount > 0
+    );
+    const mergedPayload = stripUndefinedDeep({
+      email: normalized,
+      firstLoginAt: pickEarlierIso(remotePrev?.firstLoginAt, nextLocalDoc.firstLoginAt),
+      lastActivityAt: pickLaterIso(remotePrev?.lastActivityAt, nowIso),
+      projectsCount: mergedCount,
+      hasLoggedIn: true,
+      hasProjects: mergedHasProjects,
+      status: mergedHasProjects ? 'created_projects' : 'logged_in_only',
+      fullName: params.fullName?.trim() || remotePrev?.fullName || nextLocalDoc.fullName || null,
+      updatedAt: nowIso,
+    });
+
+    await setDoc(docRef, mergedPayload, { merge: true });
+    localMap[normalized] = mergedPayload as SharedUserDoc;
+    writeLocalUsersMap(localMap);
+  } catch (err) {
+    logFirestoreError(err, OperationType.WRITE, `${FIRESTORE_COLLECTION_USERS}/${docId}`);
+  }
+}
+
+/**
+ * Загружает всех уникальных пользователей из Firestore (`ipds_users`) и локального реестра
+ * строго для авторизованного администратора / создателя площадки.
+ */
+export async function fetchAllUsersAsCreator(
+  email: string,
+  adminKey: string
+): Promise<{
+  ok: boolean;
+  configured: boolean;
+  users: AdminUserSummary[];
+  error?: string;
+}> {
+  const normalized = (email || '').trim().toLowerCase();
+  const trimmedKey = (adminKey || '').trim();
+
+  if (!normalized || !trimmedKey) {
+    return {
+      ok: false,
+      configured: isFirestoreConfigured(),
+      users: [],
+      error: 'Укажите E-mail создателя и ключ администратора.',
+    };
+  }
+
+  const authCheck = await verifyCreatorCredentials(normalized, trimmedKey);
+  if (!authCheck.ok) {
+    return {
+      ok: false,
+      configured: isFirestoreConfigured(),
+      users: [],
+      error: authCheck.error || 'Неверный E-mail создателя площадки или ключ администратора.',
+    };
+  }
+
+  const merged = new Map<string, AdminUserSummary>();
+  for (const localUser of readLocalUsersRegistry()) {
+    merged.set(localUser.email, localUser);
+  }
+
+  const db = getFirestoreDb();
+  if (!db) {
+    return {
+      ok: true,
+      configured: false,
+      users: Array.from(merged.values()).sort(
+        (a, b) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime()
+      ),
+    };
+  }
+
+  try {
+    const snap = await getDocs(collection(db, FIRESTORE_COLLECTION_USERS));
+    for (const d of snap.docs) {
+      const hydrated = hydrateUserRow(d.data() as SharedUserDoc);
+      if (!hydrated) continue;
+      const existing = merged.get(hydrated.email);
+      if (!existing) {
+        merged.set(hydrated.email, hydrated);
+      } else {
+        merged.set(hydrated.email, {
+          email: hydrated.email,
+          createdAt: pickEarlierIso(existing.createdAt, hydrated.createdAt),
+          lastActivityAt: pickLaterIso(existing.lastActivityAt, hydrated.lastActivityAt),
+          projectCount: Math.max(existing.projectCount, hydrated.projectCount),
+          hasLoggedIn: existing.hasLoggedIn || hydrated.hasLoggedIn,
+          hasProjects: existing.hasProjects || hydrated.hasProjects,
+          fullName: hydrated.fullName || existing.fullName,
+        });
+      }
+    }
+    return {
+      ok: true,
+      configured: true,
+      users: Array.from(merged.values()).sort(
+        (a, b) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime()
+      ),
+    };
+  } catch (err) {
+    const errMsg = logFirestoreError(err, OperationType.LIST, FIRESTORE_COLLECTION_USERS);
+    return {
+      ok: false,
+      configured: true,
+      users: Array.from(merged.values()).sort(
+        (a, b) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime()
+      ),
+      error: errMsg,
+    };
   }
 }

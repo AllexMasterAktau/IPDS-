@@ -93,6 +93,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
   const [subTab, setSubTab] = useState<AdminSubTab>('ready');
   const [query, setQuery] = useState('');
+  const [userEmailQuery, setUserEmailQuery] = useState('');
+  const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'with_projects' | 'login_only'>('all');
   const [regionFilter, setRegionFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -100,6 +102,23 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [unlocking, setUnlocking] = useState(false);
   const [pdfProjectId, setPdfProjectId] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
+
+  const filteredUsers = useMemo(() => {
+    const q = userEmailQuery.trim().toLowerCase();
+    return users.filter((u) => {
+      if (userStatusFilter === 'with_projects' && !u.hasProjects && u.projectCount === 0) {
+        return false;
+      }
+      if (userStatusFilter === 'login_only' && (u.hasProjects || u.projectCount > 0)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        u.email.toLowerCase().includes(q) ||
+        (u.fullName || '').toLowerCase().includes(q)
+      );
+    });
+  }, [users, userEmailQuery, userStatusFilter]);
 
   const uniqueProjects = useMemo(() => deduplicateProjects(projects), [projects]);
 
@@ -709,6 +728,120 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Отдельный раздел: Пользователи и E-mail (входы и проекты) */}
+      <section className="rounded-xl bg-[#FAF8F3] border border-[#E5E0D5] p-4 sm:p-5 space-y-3.5 shadow-[0_2px_10px_rgba(22,24,26,0.03)]">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Users className="w-4 h-4 text-[#9A6E2E]" />
+              <h3 className="text-sm font-bold text-[#1E2022]">
+                {t.admin.usersRegistryTitle}
+              </h3>
+              <span className="px-2 py-0.5 rounded-md bg-[#EFECE4] border border-[#D8C7A5] font-mono-tabular text-[11px] font-semibold text-[#7B551F]">
+                {users.length}
+              </span>
+            </div>
+            <p className="text-xs text-[#5C6066]">{t.admin.usersRegistrySubtitle}</p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[210px] sm:w-64">
+              <Search className="w-3.5 h-3.5 text-[#5C6066] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={userEmailQuery}
+                onChange={(e) => setUserEmailQuery(e.target.value)}
+                placeholder={t.admin.usersSearchPlaceholder}
+                className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#FFFFFF] border border-[#E5E0D5] focus:border-[#B88B4A] focus:outline-none text-xs text-[#1E2022] placeholder:text-[#8B8F96]"
+              />
+            </div>
+
+            <select
+              value={userStatusFilter}
+              onChange={(e) =>
+                setUserStatusFilter(e.target.value as 'all' | 'with_projects' | 'login_only')
+              }
+              className="px-2.5 py-1.5 rounded-lg bg-[#FFFFFF] border border-[#E5E0D5] focus:border-[#B88B4A] focus:outline-none text-xs text-[#1E2022]"
+            >
+              <option value="all">{t.admin.usersFilterAll}</option>
+              <option value="with_projects">{t.admin.usersFilterWithProjects}</option>
+              <option value="login_only">{t.admin.usersFilterLoginOnly}</option>
+            </select>
+          </div>
+        </div>
+
+        {filteredUsers.length === 0 ? (
+          <div className="rounded-lg bg-[#FFFFFF] border border-[#E5E0D5] px-4 py-6 text-center text-xs text-[#5C6066]">
+            {users.length === 0 ? t.admin.usersEmpty : t.admin.emptyFiltered}
+          </div>
+        ) : (
+          <div className="rounded-lg border border-[#E5E0D5] overflow-x-auto bg-[#FFFFFF]">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-[#EFECE4] text-[#3A3D42] border-b border-[#E5E0D5]">
+                <tr>
+                  <th className="px-3 py-2 font-semibold whitespace-nowrap">{t.admin.colUserEmail}</th>
+                  <th className="px-3 py-2 font-semibold whitespace-nowrap">{t.admin.colInitiator}</th>
+                  <th className="px-3 py-2 font-semibold whitespace-nowrap">{t.admin.colUserStatus}</th>
+                  <th className="px-3 py-2 font-semibold whitespace-nowrap text-right">
+                    {t.admin.colUserProjectsCount}
+                  </th>
+                  <th className="px-3 py-2 font-semibold whitespace-nowrap">
+                    {t.admin.colUserFirstLogin}
+                  </th>
+                  <th className="px-3 py-2 font-semibold whitespace-nowrap">
+                    {t.admin.colUserLastActivity}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E0D5]">
+                {filteredUsers.map((u) => {
+                  const hasProj = u.hasProjects || u.projectCount > 0;
+                  const locale = language === 'en' ? 'en-US' : 'ru-RU';
+                  return (
+                    <tr key={u.email} className="hover:bg-[#FAF8F3] leading-snug">
+                      <td className="px-3 py-2 font-mono-tabular font-semibold text-[#9A6E2E] whitespace-nowrap">
+                        {u.email}
+                      </td>
+                      <td className="px-3 py-2 text-[#1E2022] whitespace-nowrap">
+                        {u.fullName || '—'}
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        {hasProj ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-700">
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span>{t.admin.statusCreatedProjects}</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EFECE4] border border-[#D8C7A5] text-[11px] font-medium text-[#7B551F]">
+                            <Clock className="w-3 h-3 shrink-0" />
+                            <span>{t.admin.statusLoggedInOnly}</span>
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 font-mono-tabular font-bold text-[#1E2022] text-right whitespace-nowrap">
+                        {u.projectCount}
+                      </td>
+                      <td className="px-3 py-2 font-mono-tabular text-[#5C6066] whitespace-nowrap">
+                        {new Date(u.createdAt).toLocaleString(locale, {
+                          dateStyle: 'short',
+                          timeStyle: 'short',
+                        })}
+                      </td>
+                      <td className="px-3 py-2 font-mono-tabular text-[#1E2022] whitespace-nowrap">
+                        {new Date(u.lastActivityAt).toLocaleString(locale, {
+                          dateStyle: 'short',
+                          timeStyle: 'short',
+                        })}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {/* Панель переключения вкладок и фильтров */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">

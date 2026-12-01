@@ -29,9 +29,12 @@ import {
 import {
   deleteSharedAnalysis,
   fetchAllSharedAnalysesAsCreator,
+  fetchAllUsersAsCreator,
   fetchMySharedAnalyses,
   getAdminEmail,
   isFirestoreConfigured,
+  readLocalUsersRegistry,
+  recordUserActivity,
   syncProjectToSharedDb,
   testFirestoreConnection,
 } from './utils/sharedDatabase';
@@ -124,6 +127,7 @@ export default function App() {
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [creatorAdminKey, setCreatorAdminKey] = useState<string>('');
   const [sharedCreatorProjects, setSharedCreatorProjects] = useState<ProjectRecord[]>([]);
+  const [sharedCreatorUsers, setSharedCreatorUsers] = useState<AdminUserSummary[]>([]);
   const [creatorSyncError, setCreatorSyncError] = useState<string | null>(null);
   const overrideSyncTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const firestoreConfigured = isFirestoreConfigured();
@@ -352,28 +356,90 @@ export default function App() {
   );
 
   const adminUsers = useMemo<AdminUserSummary[]>(() => {
+    if (!isAdmin) return [];
     const map = new Map<string, AdminUserSummary>();
+
+    const mergeEntry = (entry: AdminUserSummary) => {
+      const email = entry.email.trim().toLowerCase();
+      if (!email) return;
+      const existing = map.get(email);
+      if (!existing) {
+        map.set(email, { ...entry, email });
+        return;
+      }
+      const earliest =
+        new Date(entry.createdAt).getTime() < new Date(existing.createdAt).getTime()
+          ? entry.createdAt
+          : existing.createdAt;
+      const latest =
+        new Date(entry.lastActivityAt).getTime() > new Date(existing.lastActivityAt).getTime()
+          ? entry.lastActivityAt
+          : existing.lastActivityAt;
+      const count = Math.max(existing.projectCount, entry.projectCount);
+      const hasProjects = existing.hasProjects || entry.hasProjects || count > 0;
+      map.set(email, {
+        email,
+        createdAt: earliest,
+        lastActivityAt: latest,
+        projectCount: count,
+        hasLoggedIn: existing.hasLoggedIn || entry.hasLoggedIn,
+        hasProjects,
+        fullName: entry.fullName || existing.fullName,
+      });
+    };
+
+    for (const localU of readLocalUsersRegistry()) {
+      mergeEntry(localU);
+    }
+    for (const remoteU of sharedCreatorUsers) {
+      mergeEntry(remoteU);
+    }
+
+    const projectStats = new Map<
+      string,
+      { count: number; earliest: string; latest: string; fullName?: string }
+    >();
     for (const p of adminProjects) {
       const email = (p.email || '').trim().toLowerCase();
       if (!email) continue;
-      const existing = map.get(email);
-      if (!existing) {
-        map.set(email, {
-          email,
-          createdAt: p.createdAt,
-          projectCount: 1,
+      const cur = projectStats.get(email);
+      const created = p.createdAt || p.updatedAt;
+      const updated = p.updatedAt || p.createdAt;
+      if (!cur) {
+        projectStats.set(email, {
+          count: 1,
+          earliest: created,
+          latest: updated,
+          fullName: p.fullName?.trim() || undefined,
         });
       } else {
-        existing.projectCount += 1;
-        if (new Date(p.createdAt) < new Date(existing.createdAt)) {
-          existing.createdAt = p.createdAt;
+        cur.count += 1;
+        if (new Date(created).getTime() < new Date(cur.earliest).getTime()) {
+          cur.earliest = created;
+        }
+        if (new Date(updated).getTime() > new Date(cur.latest).getTime()) {
+          cur.latest = updated;
+          if (p.fullName?.trim()) cur.fullName = p.fullName.trim();
         }
       }
     }
+
+    for (const [email, stat] of projectStats.entries()) {
+      mergeEntry({
+        email,
+        createdAt: stat.earliest,
+        lastActivityAt: stat.latest,
+        projectCount: stat.count,
+        hasLoggedIn: true,
+        hasProjects: true,
+        fullName: stat.fullName,
+      });
+    }
+
     return Array.from(map.values()).sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      (a, b) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime()
     );
-  }, [adminProjects]);
+  }, [isAdmin, adminProjects, sharedCreatorUsers]);
 
   const previewProjects = useMemo<PublicProjectPreview[]>(() => {
     if (activeUserEmail) return [];
@@ -414,7 +480,10 @@ export default function App() {
       setAdminLoading(true);
       setCreatorSyncError(null);
       try {
-        const res = await fetchAllSharedAnalysesAsCreator(activeUserEmail, adminKey);
+        const [res, usersRes] = await Promise.all([
+          fetchAllSharedAnalysesAsCreator(activeUserEmail, adminKey),
+          fetchAllUsersAsCreator(activeUserEmail, adminKey),
+        ]);
         if (!res.ok) {
           setCreatorSyncError(
             res.error ||
@@ -426,6 +495,7 @@ export default function App() {
         }
         setCreatorAdminKey(adminKey);
         setSharedCreatorProjects(res.projects);
+        setSharedCreatorUsers(usersRes.users);
         return true;
       } finally {
         setAdminLoading(false);
@@ -439,16 +509,25 @@ export default function App() {
     setCreatorSyncError(null);
     setProjects(deduplicateProjects(readJsonFromStorage<ProjectRecord[]>(LS_PROJECTS_KEY, [])));
     if (firestoreConfigured && isAdmin && creatorAdminKey && activeUserEmail) {
-      void fetchAllSharedAnalysesAsCreator(activeUserEmail, creatorAdminKey)
-        .then((res) => {
+      void Promise.all([
+        fetchAllSharedAnalysesAsCreator(activeUserEmail, creatorAdminKey),
+        fetchAllUsersAsCreator(activeUserEmail, creatorAdminKey),
+      ])
+        .then(([res, usersRes]) => {
           if (res.ok) {
             setSharedCreatorProjects(res.projects);
           } else if (res.error) {
             setCreatorSyncError(res.error);
           }
+          if (usersRes.users.length > 0) {
+            setSharedCreatorUsers(usersRes.users);
+          }
         })
         .finally(() => setAdminLoading(false));
       return;
+    }
+    if (isAdmin) {
+      setSharedCreatorUsers(readLocalUsersRegistry());
     }
     setAdminLoading(false);
   }, [firestoreConfigured, isAdmin, creatorAdminKey, activeUserEmail]);
@@ -538,6 +617,7 @@ export default function App() {
         setActiveProjectId(null);
         setCreatorAdminKey('');
         setSharedCreatorProjects([]);
+        setSharedCreatorUsers([]);
       }
     };
     return () => channel.close();
@@ -614,9 +694,21 @@ export default function App() {
       }
       if (!options?.skipSharedSync) {
         syncToSharedDatabaseNow(updated);
+        const ownerEmail = (updated.email || '').trim().toLowerCase();
+        if (ownerEmail) {
+          const count = upsertUniqueProject(projects, updated).filter(
+            (p) => (p.email || '').trim().toLowerCase() === ownerEmail
+          ).length;
+          void recordUserActivity({
+            email: ownerEmail,
+            fullName: updated.fullName,
+            event: 'project_saved',
+            knownProjectsCount: Math.max(1, count),
+          });
+        }
       }
     },
-    [broadcastProjectUpdate, syncToSharedDatabaseNow]
+    [broadcastProjectUpdate, projects, syncToSharedDatabaseNow]
   );
 
   const handleProjectCreated = (
@@ -628,9 +720,20 @@ export default function App() {
     const keepCreatorAdmin =
       Boolean(isAdmin && ADMIN_EMAIL && normalizedEmail === ADMIN_EMAIL);
 
-    setProjects((prev) => upsertUniqueProject(prev, project));
+    const nextProjects = upsertUniqueProject(projects, project);
+    const userProjectCount = nextProjects.filter(
+      (p) => (p.email || '').trim().toLowerCase() === normalizedEmail
+    ).length;
+
+    setProjects(nextProjects);
     broadcastProjectUpdate(project);
     syncToSharedDatabaseNow(project);
+    void recordUserActivity({
+      email: normalizedEmail,
+      fullName: project.fullName,
+      event: 'project_saved',
+      knownProjectsCount: Math.max(1, userProjectCount),
+    });
     setActiveProjectId(project.id);
     if (sessionToken) {
       setSession({
@@ -643,6 +746,7 @@ export default function App() {
       if (!keepCreatorAdmin) {
         setCreatorAdminKey('');
         setSharedCreatorProjects([]);
+        setSharedCreatorUsers([]);
       }
     }
     setActiveTab('dialogue');
@@ -654,6 +758,7 @@ export default function App() {
     options?: {
       creatorKey?: string;
       creatorRemoteProjects?: ProjectRecord[];
+      creatorRemoteUsers?: AdminUserSummary[];
     }
   ) => {
     const verifiedEmail = newSession.email.trim().toLowerCase();
@@ -666,6 +771,12 @@ export default function App() {
       (p) => (p.email || '').trim().toLowerCase() === verifiedEmail
     );
 
+    void recordUserActivity({
+      email: verifiedEmail,
+      event: 'login',
+      knownProjectsCount: scopedUserProjects.length,
+    });
+
     setSession({ ...newSession, email: verifiedEmail, isAdmin: adminUser });
     setProjects(mergedProjects);
     setCreatorSyncError(null);
@@ -674,6 +785,7 @@ export default function App() {
       setCreatorAdminKey(options?.creatorKey || '');
       const remoteList = options?.creatorRemoteProjects || [];
       setSharedCreatorProjects(remoteList);
+      setSharedCreatorUsers(options?.creatorRemoteUsers || []);
       const combinedAdmin = deduplicateProjects([...mergedProjects, ...remoteList]);
       if (combinedAdmin.length > 0) {
         setActiveProjectId(combinedAdmin[0].id);
@@ -684,6 +796,7 @@ export default function App() {
 
     setCreatorAdminKey('');
     setSharedCreatorProjects([]);
+    setSharedCreatorUsers([]);
 
     if (scopedUserProjects.length > 0) {
       setActiveProjectId(scopedUserProjects[0].id);
@@ -699,6 +812,7 @@ export default function App() {
     setActiveProjectId(null);
     setCreatorAdminKey('');
     setSharedCreatorProjects([]);
+    setSharedCreatorUsers([]);
     setCreatorSyncError(null);
     localStorage.removeItem(LS_SESSION_KEY);
     localStorage.removeItem(LS_ACTIVE_PROJECT_KEY);

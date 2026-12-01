@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { KeyRound, ShieldCheck, User, X } from 'lucide-react';
-import type { Language, ProjectRecord, UserSession } from '../types/ipds';
+import type { AdminUserSummary, Language, ProjectRecord, UserSession } from '../types/ipds';
 import { getTranslations } from '../i18n/translations';
 import { deduplicateProjects } from '../utils/projectDedup';
 import {
   fetchAllSharedAnalysesAsCreator,
+  fetchAllUsersAsCreator,
   fetchMySharedAnalyses,
   getAdminEmail,
   isCreatorEmail,
@@ -24,6 +25,7 @@ interface EmailAuthModalProps {
     options?: {
       creatorKey?: string;
       creatorRemoteProjects?: ProjectRecord[];
+      creatorRemoteUsers?: AdminUserSummary[];
     }
   ) => void;
 }
@@ -155,9 +157,13 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
 
       const localProjects = readDeduplicatedLocalProjects();
       let remoteProjects: ProjectRecord[] = [];
+      let remoteUsers: AdminUserSummary[] = [];
 
       if (firestoreEnabled) {
-        const res = await fetchAllSharedAnalysesAsCreator(trimmedEmail, trimmedKey);
+        const [res, usersRes] = await Promise.all([
+          fetchAllSharedAnalysesAsCreator(trimmedEmail, trimmedKey),
+          fetchAllUsersAsCreator(trimmedEmail, trimmedKey),
+        ]);
         if (!res.ok) {
           setError(
             res.error ||
@@ -168,6 +174,10 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
           return;
         }
         remoteProjects = res.projects;
+        remoteUsers = usersRes.users;
+      } else {
+        const usersRes = await fetchAllUsersAsCreator(trimmedEmail, trimmedKey);
+        remoteUsers = usersRes.users;
       }
 
       const session: UserSession = {
@@ -180,6 +190,7 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
       onAuthenticated(session, localProjects, {
         creatorKey: trimmedKey,
         creatorRemoteProjects: remoteProjects,
+        creatorRemoteUsers: remoteUsers,
       });
       setAdminKey('');
       onClose();
