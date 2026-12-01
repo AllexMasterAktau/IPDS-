@@ -227,8 +227,6 @@ export const TRANSLATIONS = {
       placeholderAdminKey: 'Введите секретный ключ администратора',
       creatorVerifyBtn: 'Войти как создатель',
       creatorDbHint: 'Открывает ленту готовых анализов всех пользователей из общей базы.',
-      creatorLocalSetupHint:
-        'Первый локальный вход: введённый ключ будет сохранён как локальный ключ администратора для этого браузера.',
       creatorEnterKeyErr: 'Введите ключ администратора (минимум 4 символа).',
       creatorSwitchBtn: 'Вход создателя (по ключу)',
     },
@@ -729,8 +727,6 @@ export const TRANSLATIONS = {
       placeholderAdminKey: 'Enter your secret administrator key',
       creatorVerifyBtn: 'Sign In as Creator',
       creatorDbHint: 'Unlocks the feed of all users’ completed analyses from the shared database.',
-      creatorLocalSetupHint:
-        'First local setup: the entered key will be stored as the local administrator key for this browser.',
       creatorEnterKeyErr: 'Please enter the administrator key (at least 4 characters).',
       creatorSwitchBtn: 'Creator Access (with key)',
     },

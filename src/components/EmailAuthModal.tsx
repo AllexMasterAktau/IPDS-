@@ -7,10 +7,9 @@ import {
   fetchAllSharedAnalysesAsCreator,
   fetchMySharedAnalyses,
   getAdminEmail,
-  hasLocalCreatorKeyHash,
   isCreatorEmail,
   isFirestoreConfigured,
-  verifyOrClaimLocalCreatorKey,
+  verifyCreatorCredentials,
 } from '../utils/sharedDatabase';
 
 interface EmailAuthModalProps {
@@ -144,6 +143,16 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
 
     setLoading(true);
     try {
+      const credCheck = await verifyCreatorCredentials(trimmedEmail, trimmedKey);
+      if (!credCheck.ok) {
+        setError(
+          language === 'en'
+            ? 'Invalid creator E-mail or administrator key.'
+            : credCheck.error || 'Неверный E-mail создателя или ключ администратора.'
+        );
+        return;
+      }
+
       const localProjects = readDeduplicatedLocalProjects();
       let remoteProjects: ProjectRecord[] = [];
 
@@ -159,12 +168,6 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
           return;
         }
         remoteProjects = res.projects;
-      } else {
-        const localCheck = await verifyOrClaimLocalCreatorKey(trimmedEmail, trimmedKey);
-        if (!localCheck.ok) {
-          setError(localCheck.error || t.authModal.creatorEnterKeyErr);
-          return;
-        }
       }
 
       const session: UserSession = {
@@ -205,8 +208,6 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
     setEmail('');
     onClose();
   };
-
-  const showFirstRunLocalHint = !firestoreEnabled && !hasLocalCreatorKeyHash();
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#16181A]/60 backdrop-blur-xs">
@@ -294,7 +295,7 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
           ) : (
             <form onSubmit={(e) => void handleCreatorLogin(e)} className="space-y-3.5">
               <div className="rounded-lg bg-[#EFECE4] border border-[#D8C7A5] px-3 py-2 text-[11px] text-[#4B4333] leading-snug">
-                {showFirstRunLocalHint ? t.authModal.creatorLocalSetupHint : t.authModal.creatorDbHint}
+                {t.authModal.creatorDbHint}
               </div>
 
               <div>

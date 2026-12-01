@@ -87,7 +87,7 @@ export default function App() {
   const [session, setSession] = useState<UserSession | null>(() => {
     const stored = readJsonFromStorage<UserSession | null>(LS_SESSION_KEY, null);
     if (stored && stored.email?.trim() && stored.sessionToken?.trim()) {
-      return stored;
+      return { ...stored, isAdmin: false };
     }
     const savedProjects = deduplicateProjects(
       readJsonFromStorage<ProjectRecord[]>(LS_PROJECTS_KEY, [])
@@ -192,7 +192,7 @@ export default function App() {
 
   useEffect(() => {
     if (session) {
-      localStorage.setItem(LS_SESSION_KEY, JSON.stringify(session));
+      localStorage.setItem(LS_SESSION_KEY, JSON.stringify({ ...session, isAdmin: false }));
     } else {
       localStorage.removeItem(LS_SESSION_KEY);
     }

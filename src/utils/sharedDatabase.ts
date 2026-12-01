@@ -21,10 +21,11 @@ import type {
 } from '../types/ipds';
 
 const FALLBACK_ADMIN_EMAIL = 'allmasters13@gmail.com';
-const LS_LOCAL_CREATOR_KEY_HASH = 'ipds_creator_key_hash_v1';
+// SHA-256 хэш надёжного резервного ключа администратора (при отсутствии VITE_ADMIN_KEY в сборке)
+const FALLBACK_ADMIN_KEY_SHA256 =
+  '2dcdba3b101fd3e530f79fa6178e6471a6dea8c19f44fde9ea78c4998cab1069';
 
 export const FIRESTORE_COLLECTION_ANALYSES = 'ipds_shared_analyses';
-export const FIRESTORE_COLLECTION_SETTINGS = 'ipds_settings';
 
 export interface FirebaseEnvConfig {
   apiKey: string;
@@ -392,132 +393,152 @@ export async function fetchMySharedAnalyses(email: string): Promise<{
 }
 
 // ============================================================================
-// Хэширование и проверка ключа создателя площадки (SHA-256)
+// Строгая проверка учётных данных создателя площадки (E-mail + Ключ)
 // ============================================================================
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function sha256HexSync(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((n) => n.toString(16).padStart(8, '0'))
+    .join('');
+}
+
 async function sha256Hex(value: string): Promise<string> {
-  const input = new TextEncoder().encode(value.trim());
   if (typeof crypto !== 'undefined' && crypto.subtle) {
-    const buf = await crypto.subtle.digest('SHA-256', input);
-    return Array.from(new Uint8Array(buf))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
+    try {
+      const input = new TextEncoder().encode(value);
+      const buf = await crypto.subtle.digest('SHA-256', input);
+      return Array.from(new Uint8Array(buf))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    } catch {
+      // fallback to pure TS SHA-256
+    }
   }
-  let hash = 2166136261;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input[i];
-    hash = Math.imul(hash, 16777619);
-  }
-  return `fnv_${(hash >>> 0).toString(16)}`;
+  return sha256HexSync(value);
 }
 
-export function hasLocalCreatorKeyHash(): boolean {
-  try {
-    return Boolean(localStorage.getItem(LS_LOCAL_CREATOR_KEY_HASH));
-  } catch {
-    return false;
+function timingSafeEqualStrings(a: string, b: string): boolean {
+  const maxLen = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i += 1) {
+    const ca = i < a.length ? a.charCodeAt(i) : 0;
+    const cb = i < b.length ? b.charCodeAt(i) : 0;
+    diff |= ca ^ cb;
   }
+  return diff === 0;
 }
 
-function readLocalCreatorKeyHash(): string {
+export async function verifyCreatorCredentials(
+  email: string,
+  adminKey: string
+): Promise<{ ok: boolean; error?: string }> {
   try {
-    return localStorage.getItem(LS_LOCAL_CREATOR_KEY_HASH) || '';
-  } catch {
-    return '';
-  }
-}
-
-function writeLocalCreatorKeyHash(hash: string): void {
-  try {
-    localStorage.setItem(LS_LOCAL_CREATOR_KEY_HASH, hash);
+    localStorage.removeItem('ipds_creator_key_hash_v1');
   } catch {
     // ignore storage errors
   }
-}
 
-export async function verifyOrClaimLocalCreatorKey(
-  email: string,
-  adminKey: string
-): Promise<{ ok: boolean; claimedNew?: boolean; error?: string }> {
-  const normalized = email.trim().toLowerCase();
-  const trimmedKey = adminKey.trim();
-  if (!isCreatorEmail(normalized)) {
-    return { ok: false, error: 'Неверный E-mail создателя площадки.' };
-  }
-  if (trimmedKey.length < 4) {
-    return {
-      ok: false,
-      error: 'Ключ администратора должен содержать минимум 4 символа.',
-    };
+  const normalizedEmail = (email || '').trim().toLowerCase();
+  const trimmedKey = (adminKey || '').trim();
+  const expectedEmail = getAdminEmail();
+
+  if (!normalizedEmail || !timingSafeEqualStrings(normalizedEmail, expectedEmail)) {
+    return { ok: false, error: 'Неверный E-mail создателя площадки или ключ администратора.' };
   }
 
-  const incomingHash = await sha256Hex(`${normalized}::${trimmedKey}`);
-  const storedHash = readLocalCreatorKeyHash();
-
-  if (!storedHash) {
-    writeLocalCreatorKeyHash(incomingHash);
-    return { ok: true, claimedNew: true };
+  if (!trimmedKey) {
+    return { ok: false, error: 'Неверный E-mail создателя площадки или ключ администратора.' };
   }
 
-  if (storedHash !== incomingHash) {
-    return { ok: false, error: 'Неверный ключ администратора.' };
-  }
-  return { ok: true, claimedNew: false };
-}
+  const envAdminKey = readViteEnv('VITE_ADMIN_KEY');
+  const keyMatches = envAdminKey
+    ? timingSafeEqualStrings(trimmedKey, envAdminKey)
+    : timingSafeEqualStrings(await sha256Hex(trimmedKey), FALLBACK_ADMIN_KEY_SHA256);
 
-async function verifyOrClaimCreatorKeyAcrossFirestore(
-  db: Firestore,
-  normalizedEmail: string,
-  trimmedKey: string
-): Promise<{ ok: boolean; error?: string }> {
-  if (!isCreatorEmail(normalizedEmail)) {
-    return { ok: false, error: 'Неверный E-mail создателя площадки.' };
-  }
-  if (trimmedKey.length < 4) {
-    return {
-      ok: false,
-      error: 'Ключ администратора должен содержать минимум 4 символа.',
-    };
+  if (!keyMatches) {
+    return { ok: false, error: 'Неверный E-mail создателя площадки или ключ администратора.' };
   }
 
-  const incomingHash = await sha256Hex(`${normalizedEmail}::${trimmedKey}`);
-  const creatorDocRef = doc(db, FIRESTORE_COLLECTION_SETTINGS, 'creator');
-
-  try {
-    const snap = await getDoc(creatorDocRef);
-    if (snap.exists()) {
-      const data = snap.data() as { adminEmail?: string; adminKeyHash?: string };
-      const remoteHash = (data?.adminKeyHash || '').trim();
-      const remoteEmail = (data?.adminEmail || '').trim().toLowerCase();
-      if (remoteHash) {
-        if (remoteEmail && remoteEmail !== normalizedEmail) {
-          return { ok: false, error: 'Неверный E-mail создателя площадки.' };
-        }
-        if (remoteHash !== incomingHash) {
-          return { ok: false, error: 'Неверный ключ администратора.' };
-        }
-        writeLocalCreatorKeyHash(remoteHash);
-        return { ok: true };
-      }
-    }
-
-    // Если в Firestore ещё не задан хэш создателя — проверяем локальный кэш или регистрируем при первом входе
-    const localCheck = await verifyOrClaimLocalCreatorKey(normalizedEmail, trimmedKey);
-    if (!localCheck.ok) return localCheck;
-
-    try {
-      await setDoc(creatorDocRef, {
-        adminEmail: normalizedEmail,
-        adminKeyHash: incomingHash,
-        updatedAt: new Date().toISOString(),
-      });
-    } catch {
-      // Если в Firestore Rules открыта только коллекция ipds_shared_analyses, локальная проверка всё равно работает
-    }
-    return { ok: true };
-  } catch (err) {
-    logFirestoreError(err, OperationType.GET, `${FIRESTORE_COLLECTION_SETTINGS}/creator`);
-    return verifyOrClaimLocalCreatorKey(normalizedEmail, trimmedKey);
-  }
+  return { ok: true };
 }
 
 export async function fetchAllSharedAnalysesAsCreator(
@@ -529,10 +550,10 @@ export async function fetchAllSharedAnalysesAsCreator(
   projects: ProjectRecord[];
   error?: string;
 }> {
-  const normalized = email.trim().toLowerCase();
-  const trimmedKey = adminKey.trim();
+  const normalized = (email || '').trim().toLowerCase();
+  const trimmedKey = (adminKey || '').trim();
 
-  if (!isCreatorEmail(normalized) || !trimmedKey) {
+  if (!normalized || !trimmedKey) {
     return {
       ok: false,
       configured: isFirestoreConfigured(),
@@ -541,19 +562,19 @@ export async function fetchAllSharedAnalysesAsCreator(
     };
   }
 
-  const db = getFirestoreDb();
-  if (!db) {
-    return { ok: false, configured: false, projects: [] };
-  }
-
-  const authCheck = await verifyOrClaimCreatorKeyAcrossFirestore(db, normalized, trimmedKey);
+  const authCheck = await verifyCreatorCredentials(normalized, trimmedKey);
   if (!authCheck.ok) {
     return {
       ok: false,
-      configured: true,
+      configured: isFirestoreConfigured(),
       projects: [],
-      error: authCheck.error || 'Неверный E-mail создателя или ключ администратора.',
+      error: authCheck.error || 'Неверный E-mail создателя площадки или ключ администратора.',
     };
+  }
+
+  const db = getFirestoreDb();
+  if (!db) {
+    return { ok: false, configured: false, projects: [] };
   }
 
   try {
@@ -591,7 +612,7 @@ export async function deleteSharedAnalysis(
   adminKey?: string
 ): Promise<boolean> {
   const db = getFirestoreDb();
-  const normalized = email.trim().toLowerCase();
+  const normalized = (email || '').trim().toLowerCase();
   if (!db || !projectId || !normalized) return false;
 
   try {
@@ -602,10 +623,10 @@ export async function deleteSharedAnalysis(
     const data = snap.data() as SharedAnalysisDoc;
     const owner = ((data.authorEmail ?? data.author_email) || '').trim().toLowerCase();
 
-    if (isCreatorEmail(normalized) && adminKey?.trim()) {
-      const check = await verifyOrClaimCreatorKeyAcrossFirestore(db, normalized, adminKey.trim());
+    if (adminKey?.trim()) {
+      const check = await verifyCreatorCredentials(normalized, adminKey.trim());
       if (!check.ok) return false;
-    } else if (owner && owner !== normalized) {
+    } else if (!owner || owner !== normalized) {
       return false;
     }
 
@@ -615,15 +636,4 @@ export async function deleteSharedAnalysis(
     logFirestoreError(err, OperationType.DELETE, `${FIRESTORE_COLLECTION_ANALYSES}/${projectId}`);
     return false;
   }
-}
-
-export async function updateLocalCreatorKey(
-  email: string,
-  newAdminKey: string
-): Promise<void> {
-  const normalized = email.trim().toLowerCase();
-  const trimmed = newAdminKey.trim();
-  if (!isCreatorEmail(normalized) || trimmed.length < 4) return;
-  const hash = await sha256Hex(`${normalized}::${trimmed}`);
-  writeLocalCreatorKeyHash(hash);
 }
