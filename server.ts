@@ -740,7 +740,13 @@ async function startServer() {
         : targetProject;
 
       const language: Language = req.body?.language === 'en' ? 'en' : 'ru';
-      const analysis = await analyzeProjectWithGemini(mergedProject, language, effectiveKey);
+      const compactMode = Boolean(req.body?.compactMode);
+      const analysis = await analyzeProjectWithGemini(
+        mergedProject,
+        language,
+        effectiveKey,
+        compactMode
+      );
       const saved = upsertProjectRecord({
         ...mergedProject,
         analysis,
@@ -820,13 +826,15 @@ async function startServer() {
         : targetProject;
 
       const language: Language = req.body?.language === 'en' ? 'en' : 'ru';
+      const compactMode = Boolean(req.body?.compactMode);
       const aiResponse = await chatWithAnalystGemini(
         mergedChatProject,
         promptText,
         newDocuments,
         currentEffectiveInputs,
         language,
-        effectiveKey
+        effectiveKey,
+        compactMode
       );
 
       const now = new Date().toISOString();

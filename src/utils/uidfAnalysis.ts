@@ -17,15 +17,51 @@ import type {
   UidfAssessmentMeta,
 } from '../types/ipds';
 
-export function buildUidfDocumentsContext(documents: LocalDocumentDigest[]): string {
+export type PromptContextLevel = 'full' | 'compact' | 'minimal';
+
+function truncateSmartText(text: string, maxChars: number, omissionNote = 'часть текста опущена при сокращении контекста'): string {
+  const clean = (text || '').trim();
+  if (clean.length <= maxChars) return clean;
+  if (maxChars <= 160) return `${clean.slice(0, Math.max(40, maxChars - 3))}...`;
+  const headLen = Math.floor(maxChars * 0.7);
+  const tailLen = Math.max(80, maxChars - headLen - omissionNote.length - 16);
+  const head = clean.slice(0, headLen).trimEnd();
+  const tail = clean.slice(clean.length - tailLen).trimStart();
+  return `${head}\n... [${omissionNote}] ...\n${tail}`;
+}
+
+export function buildUidfDocumentsContext(
+  documents: LocalDocumentDigest[],
+  contextLevel: PromptContextLevel = 'full'
+): string {
   if (!documents.length) {
     return 'ДОКУМЕНТЫ НЕ ПРИКРЕПЛЕНЫ [GAP]: Пользователь не прикрепил локальные файлы. Проведи оценку строго на базе паспорта проекта и комментария, честно отмечай все отсутствующие первичные данные тегом [GAP] и разделяй гипотезы от фактов.';
   }
+
+  const totalBudget =
+    contextLevel === 'minimal' ? 8000 : contextLevel === 'compact' ? 24000 : 120000;
+  const maxDocsWithBody = contextLevel === 'minimal' ? 4 : documents.length;
+  const perDocBudget = Math.max(
+    1200,
+    Math.floor(totalBudget / Math.max(1, Math.min(documents.length, maxDocsWithBody)))
+  );
+
+  let usedChars = 0;
   return documents
-    .map(
-      (doc, idx) =>
-        `--- ДОКУМЕНТ #${idx + 1}: ${doc.name} (${doc.fileType}, ${doc.charCount} симв.) ---\n${doc.extractedText}`
-    )
+    .map((doc, idx) => {
+      if (idx >= maxDocsWithBody || usedChars >= totalBudget) {
+        return `--- ДОКУМЕНТ #${idx + 1}: ${doc.name} (${doc.fileType}, ${doc.charCount} симв.) — [текст опущен при сокращении контекста] ---`;
+      }
+      const remaining = Math.max(600, totalBudget - usedChars);
+      const allowance = Math.min(perDocBudget, remaining);
+      const body = truncateSmartText(
+        doc.extractedText,
+        allowance,
+        'фрагмент сокращён для экономии токенов при перегрузке модели'
+      );
+      usedChars += body.length;
+      return `--- ДОКУМЕНТ #${idx + 1}: ${doc.name} (${doc.fileType}, ${doc.charCount} симв.) ---\n${body}`;
+    })
     .join('\n\n');
 }
 
@@ -406,7 +442,8 @@ export const UIDF_ANALYSIS_RESPONSE_SCHEMA = {
 
 export function buildUidfProjectAnalysisPrompt(
   project: ProjectRecord,
-  language: Language = 'ru'
+  language: Language = 'ru',
+  contextLevel: PromptContextLevel = 'full'
 ): string {
   const regionLabel =
     project.region === 'Свой вариант' && project.customRegion
@@ -418,11 +455,13 @@ export function buildUidfProjectAnalysisPrompt(
     !project.businessScope?.trim() ||
     !project.activityType?.trim() ||
     !project.okedCode?.trim();
+  const commentLimit = contextLevel === 'minimal' ? 900 : contextLevel === 'compact' ? 2200 : 8000;
+  const trimmedComment = project.comment
+    ? truncateSmartText(project.comment, commentLimit, 'комментарий сокращён')
+    : 'Нет дополнительного комментария';
+  const docsContext = buildUidfDocumentsContext(project.documents, contextLevel);
 
-  return `Ты — аналитическое ядро системы «IPDS Терминал» (Intelligent Business Systems), работающее по методологии UIDF (Universal Intelligence & Decision Framework).
-Проведи глубокий независимый анализ и критический аудит проекта. Все текстовые поля результата сформируй строго ${targetLangInstruction}.
-
-ПАСПОРТ ПРОЕКТА:
+  const passportBlock = `ПАСПОРТ ПРОЕКТА:
 - Название проекта: ${project.projectName}
 - Инициатор / Контакт: ${project.fullName}
 - Регион реализации: ${regionLabel}
@@ -431,10 +470,27 @@ export function buildUidfProjectAnalysisPrompt(
 - Род деятельности: ${project.businessScope?.trim() || 'НЕ УКАЗАН (требуется определить и предложить)'}
 - Вид деятельности: ${project.activityType?.trim() || 'НЕ УКАЗАН (требуется определить и предложить)'}
 - Код ОКЭД / ОКВЭД / классификатор: ${project.okedCode?.trim() || 'НЕ УКАЗАН (требуется определить и предложить)'}
-- Комментарий инициатора: ${project.comment || 'Нет дополнительного комментария'}
+- Комментарий инициатора: ${trimmedComment}
 
 ЛОКАЛЬНО ИЗВЛЕЧЁННЫЙ КОНТЕКСТ ДОКУМЕНТОВ (исходные файлы остаются у пользователя):
-${buildUidfDocumentsContext(project.documents)}
+${docsContext}`;
+
+  if (contextLevel === 'minimal') {
+    return `Ты — аналитическое ядро «IPDS Терминал» (методология UIDF). Проведи сжатый, точный независимый аудит проекта. Все текстовые поля сформируй строго ${targetLangInstruction}.
+
+${passportBlock}
+
+ПРАВИЛА UIDF (СТРОГО БЕЗ ВОДЫ И ЧЕРНОВИКОВ):
+- Отделяй факты [FACT], заявления [CLAIM], расчёты [ANALYSIS] и нехватку данных [GAP]. Ничего не выдумывай.
+- Отдель оценённый потенциал проекта от полноты данных (uidfMeta). Если есть критический стоп-фактор (criticalStopFactorPresent = true или риск severity = "critical"), вердикт НЕ МОЖЕТ быть GO — только NO_GO или CONDITIONAL_GO.
+- Суммы в baselineInputs, payrollPerEmployeeMonthly и costStructure — в ${project.currencyCode} (costStructure.amount ≈ investmentAmount, sharePct ≈ 100%).
+- Заполни 3 сценария (optimistic, baseline, pessimistic), 3-4 adaptiveKpis, independentValuation, committeeAudit (в т.ч. founderHardQuestions 3-4 вопроса), legalCompliance для «${regionLabel}» (${hasMissingActivityFields ? 'укажи missingFieldsWarning и suggested ОКЭД' : 'activityClassificationStatus = "provided"'}), contradictionsAndGaps, risks с полем basis (market/legal/operational/hr/regional) и recommendations (включая hiddenOpportunitiesAndAlternatives и dataClarificationFocus).`;
+  }
+
+  return `Ты — аналитическое ядро системы «IPDS Терминал» (Intelligent Business Systems), работающее по методологии UIDF (Universal Intelligence & Decision Framework).
+Проведи глубокий независимый анализ и критический аудит проекта. Все текстовые поля результата сформируй строго ${targetLangInstruction}.
+
+${passportBlock}
 
 ================================================================================
 СКРЫТАЯ ВНУТРЕННЯЯ ЛОГИКА UIDF (ВЫПОЛНИ ВНУТРИ МЫСЛЕННО — НЕ ВЫВОДИ ЧЕРНОВИКИ, СТЕНОГРАММУ СПОРА ИЛИ ПРОМЕЖУТОЧНЫЕ РАССУЖДЕНИЯ, ВЫДАЙ ТОЛЬКО ИТОГОВЫЙ ПРОВЕРЕННЫЙ РЕЗУЛЬТАТ):
@@ -766,24 +822,39 @@ export function buildUidfAnalystChatPrompt(params: {
   newDocuments: LocalDocumentDigest[];
   currentEffectiveInputs?: FinancialInputs;
   language: Language;
+  contextLevel?: PromptContextLevel;
 }): string {
-  const { project, userMessage, newDocuments, currentEffectiveInputs, language } = params;
+  const {
+    project,
+    userMessage,
+    newDocuments,
+    currentEffectiveInputs,
+    language,
+    contextLevel = 'full',
+  } = params;
   const regionLabel =
     project.region === 'Свой вариант' && project.customRegion
       ? project.customRegion
       : project.region;
 
+  const historyDepth = contextLevel === 'minimal' ? 3 : contextLevel === 'compact' ? 6 : 12;
+  const msgCharLimit = contextLevel === 'minimal' ? 600 : contextLevel === 'compact' ? 1200 : 4000;
   const historyText = project.dialogue
-    .slice(-12)
+    .slice(-historyDepth)
     .map(
       (msg: DialogueMessage) =>
-        `[${msg.role === 'user' ? 'Инициатор' : 'Аналитик IPDS'}]: ${msg.content}`
+        `[${msg.role === 'user' ? 'Инициатор' : 'Аналитик IPDS'}]: ${truncateSmartText(msg.content, msgCharLimit, 'сообщение сокращено')}`
     )
     .join('\n\n');
 
+  const newDocsLevel: PromptContextLevel =
+    contextLevel === 'minimal' ? 'minimal' : contextLevel === 'compact' ? 'compact' : 'full';
+  const prevDocsLevel: PromptContextLevel =
+    contextLevel === 'full' ? 'full' : 'minimal';
+
   const newDocsBlock =
     newDocuments.length > 0
-      ? `\nНОВЫЕ ЛОКАЛЬНЫЕ ДОКУМЕНТЫ, ПРИКРЕПЛЁННЫЕ К ЭТОМУ СООБЩЕНИЮ:\n${buildUidfDocumentsContext(newDocuments)}`
+      ? `\nНОВЫЕ ЛОКАЛЬНЫЕ ДОКУМЕНТЫ, ПРИКРЕПЛЁННЫЕ К ЭТОМУ СООБЩЕНИЮ:\n${buildUidfDocumentsContext(newDocuments, newDocsLevel)}`
       : '';
 
   const currentModelBlock = currentEffectiveInputs
@@ -796,23 +867,43 @@ export function buildUidfAnalystChatPrompt(params: {
     : '';
 
   const existingContoursBlock = project.analysis
-    ? `\nТЕКУЩИЕ ВЫВОДЫ ПО 3 КОНТУРАМ И UIDF-ПРОВЕРКЕ:
+    ? contextLevel === 'minimal'
+      ? `\nКРАТКИЙ СТАТУС ОТЧЁТА:
+- Вердикт: ${project.analysis.investmentCommitteeVerdict || 'CONDITIONAL_GO'} (${truncateSmartText(project.analysis.investmentCommitteeVerdictReason || '', 260)})
+- Надёжность: ${project.analysis.uidfMeta?.dataReliabilityLevel || 'MEDIUM'}
+- Ключевые [GAP]: ${(project.analysis.contradictionsAndGaps || []).slice(0, 3).join('; ') || '—'}
+- Топ риски: ${project.analysis.risks.slice(0, 4).map((r) => `${r.title} (${r.severity})`).join('; ')}`
+      : `\nТЕКУЩИЕ ВЫВОДЫ ПО 3 КОНТУРАМ И UIDF-ПРОВЕРКЕ:
 - Вердикт комитета: ${project.analysis.investmentCommitteeVerdict || 'CONDITIONAL_GO'} (${project.analysis.investmentCommitteeVerdictReason || ''})
 - Надёжность данных (UIDF): ${project.analysis.uidfMeta?.dataReliabilityLevel || 'MEDIUM'} — ${project.analysis.uidfMeta?.dataReliabilitySummary || '—'}
-- Контур 1 (Цифры): ${project.analysis.executiveSummary}
+- Контур 1 (Цифры): ${truncateSmartText(project.analysis.executiveSummary, contextLevel === 'compact' ? 500 : 2000)}
 - Независимая переоценка: стоимость=${project.analysis.independentValuation?.realisticProjectValueRange || '—'}; инвест=${project.analysis.independentValuation?.realisticInvestmentAmount || '—'}; окупаемость=${project.analysis.independentValuation?.realisticPaybackBase || '—'} / стресс=${project.analysis.independentValuation?.realisticPaybackStress || '—'}
 - Противоречия и [GAP]: ${(project.analysis.contradictionsAndGaps || []).join('; ') || 'не зафиксированы'}
 - Красные флаги: ${(project.analysis.committeeAudit?.unverifiedRedFlags || []).join('; ') || 'нет'}
 - Правовой срез (${regionLabel}, ОКЭД=${project.okedCode || project.analysis.legalCompliance?.suggestedOkedCode || 'не указан'}): ${(project.analysis.legalCompliance?.legalStopFactors || []).join('; ') || '—'}
 - Контур 2 (Риски): ${project.analysis.risks.map((r) => `${r.title} (${r.severity})`).join('; ')}
 - Контур 3 (Рекомендации и потенциал): ${
-        project.analysis.recommendations?.analystConclusion ||
-        'Рекомендации формируются на базе контуров Цифры и Риски.'
-      }`
+          truncateSmartText(
+            project.analysis.recommendations?.analystConclusion ||
+              'Рекомендации формируются на базе контуров Цифры и Риски.',
+            contextLevel === 'compact' ? 400 : 1500
+          )
+        }`
     : '';
 
   const replyLangInstruction =
     language === 'en' ? 'in English' : 'на русском языке';
+  const commentStr = project.comment
+    ? truncateSmartText(project.comment, contextLevel === 'minimal' ? 600 : contextLevel === 'compact' ? 1500 : 5000)
+    : 'Нет';
+
+  const prevDocsSection =
+    contextLevel === 'minimal' && project.documents.length > 0
+      ? `РАНЕЕ ЗАГРУЖЕННЫЕ ДОКУМЕНТЫ (кратко):\n${project.documents
+          .slice(0, 5)
+          .map((d, i) => `${i + 1}. ${d.name} (${d.fileType}, ${d.charCount} симв.): ${truncateSmartText(d.extractedText, 450)}`)
+          .join('\n')}`
+      : `РАНЕЕ ЗАГРУЖЕННЫЕ ДОКУМЕНТЫ:\n${buildUidfDocumentsContext(project.documents, prevDocsLevel)}`;
 
   return `Ты — старший инвестиционный и правовой аналитик системы «IPDS Терминал» (Intelligent Business Systems), работающий по методологии UIDF.
 Мысленно проведи внутреннюю 4-шаговую проверку (сверка с фактами и документами, активизация профильной роли, проверка математики и критических стоп-факторов, тестирование реализуемости), НО не выводи черновики — дай сразу точный, структурированный, критический ответ строго ${replyLangInstruction}.
@@ -830,12 +921,11 @@ export function buildUidfAnalystChatPrompt(params: {
 - Род деятельности: ${project.businessScope?.trim() || 'Не указан'}
 - Вид деятельности: ${project.activityType?.trim() || 'Не указан'}
 - Код ОКЭД / классификатор: ${project.okedCode?.trim() || 'Не указан'}
-- Комментарий: ${project.comment || 'Нет'}
+- Комментарий: ${commentStr}
 ${currentModelBlock}
 ${existingContoursBlock}
 
-РАНЕЕ ЗАГРУЖЕННЫЕ ДОКУМЕНТЫ:
-${buildUidfDocumentsContext(project.documents)}
+${prevDocsSection}
 ${newDocsBlock}
 
 ИСТОРИЯ ДИАЛОГА:

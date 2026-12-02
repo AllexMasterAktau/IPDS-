@@ -13,6 +13,14 @@ import {
   UIDF_ANALYSIS_RESPONSE_SCHEMA,
   UIDF_CHAT_RESPONSE_SCHEMA,
 } from './uidfAnalysis';
+import {
+  formatGeminiUserError as formatGeminiCascadeError,
+  GEMINI_MODEL_CASCADE,
+  generateWithCascadeAndContextReduction,
+  getOverloadedCascadeMessage,
+} from './geminiCascade';
+
+export { GEMINI_MODEL_CASCADE, getOverloadedCascadeMessage };
 
 export const LS_GEMINI_KEY = 'ipds_gemini_api_key_v1';
 
@@ -77,123 +85,6 @@ export function setClientGeminiApiKey(key: string) {
   } catch {}
 }
 
-const PRIMARY_MODEL = 'gemini-3.8-flash';
-export const GEMINI_MODEL_CASCADE = [
-  PRIMARY_MODEL,
-  'gemini-4-hydrogen',
-  'gemini-3.6-flash',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-  'gemini-3-flash-preview',
-] as const;
-const RETRY_DELAYS_MS = [1000, 2000];
-
-const MODEL_DISPLAY_NAMES: Record<string, string> = {
-  'gemini-3.8-flash': 'Gemini 3.8 Flash',
-  'gemini-4-hydrogen': 'Gemini 4 Flash',
-  'gemini-3.6-flash': 'Gemini 3.6 Flash',
-  'gemini-3.5-flash-lite': 'Gemini 3.5 Flash Lite',
-  'gemini-3.1-flash-lite': 'Gemini 3.1 Flash Lite',
-  'gemini-3-flash-preview': 'Gemini 3 Flash Preview',
-};
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function getErrorText(err: unknown): string {
-  if (err instanceof Error) return err.message || '';
-  if (typeof err === 'string') return err;
-  try {
-    return JSON.stringify(err);
-  } catch {
-    return String(err);
-  }
-}
-
-function getErrorStatus(err: unknown): number | null {
-  if (err && typeof err === 'object') {
-    const anyErr = err as { status?: unknown; code?: unknown };
-    if (typeof anyErr.status === 'number') return anyErr.status;
-    if (typeof anyErr.code === 'number') return anyErr.code;
-  }
-  const msg = getErrorText(err);
-  const match =
-    msg.match(/"code"\s*:\s*(\d{3})/) ||
-    msg.match(/\b(429|503|404|403|401|400)\b/);
-  return match ? Number(match[1]) : null;
-}
-
-function isInvalidApiKeyError(err: unknown): boolean {
-  const status = getErrorStatus(err);
-  if (status === 401) return true;
-  const msg = getErrorText(err).toLowerCase();
-  return (
-    msg.includes('api_key_invalid') ||
-    msg.includes('api key not valid') ||
-    msg.includes('invalid api key') ||
-    msg.includes('api key expired')
-  );
-}
-
-function isHardQuotaOrModelBlockedError(err: unknown): boolean {
-  const status = getErrorStatus(err);
-  const msg = getErrorText(err).toLowerCase();
-  if (status === 403 || msg.includes('permission_denied')) {
-    return !isInvalidApiKeyError(err);
-  }
-  if (status === 429 || msg.includes('resource_exhausted')) {
-    return (
-      msg.includes('limit: 0') ||
-      msg.includes('free_tier') ||
-      msg.includes('billing') ||
-      msg.includes('not enabled')
-    );
-  }
-  return false;
-}
-
-function isTransientOverloadError(err: unknown): boolean {
-  const status = getErrorStatus(err);
-  if (status === 429 || status === 503) return true;
-  const msg = getErrorText(err).toLowerCase();
-  return (
-    msg.includes('unavailable') ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('high demand') ||
-    msg.includes('overloaded') ||
-    msg.includes('too many requests') ||
-    msg.includes('service unavailable') ||
-    msg.includes('rate limit')
-  );
-}
-
-function isModelNotFoundOrUnsupportedError(err: unknown): boolean {
-  const status = getErrorStatus(err);
-  if (status === 404) return true;
-  const msg = getErrorText(err).toLowerCase();
-  return (
-    msg.includes('not_found') ||
-    msg.includes('no longer available') ||
-    msg.includes('is not found') ||
-    msg.includes('is not supported') ||
-    msg.includes('unsupported')
-  );
-}
-
-function isThinkingConfigError(err: unknown): boolean {
-  const status = getErrorStatus(err);
-  if (status !== 400) return false;
-  const msg = getErrorText(err).toLowerCase();
-  return msg.includes('thinking') || msg.includes('thinking_level') || msg.includes('thinkinglevel');
-}
-
-export function getOverloadedCascadeMessage(language: Language = 'ru'): string {
-  return language === 'en'
-    ? 'The analytical model is overloaded. Please check back in a few minutes.'
-    : 'Аналитическая модель перегружена. Зайдите через несколько минут';
-}
-
 export function formatGeminiUserError(
   err: unknown,
   language: Language = 'ru'
@@ -201,109 +92,13 @@ export function formatGeminiUserError(
   if (err instanceof MissingGeminiKeyError) {
     return err.message;
   }
-  if (isInvalidApiKeyError(err)) {
-    return language === 'en'
-      ? 'Invalid or rejected Gemini API key. Please check your key settings.'
-      : 'Недействительный или отклонённый ключ Gemini API. Проверьте настройки ключа.';
-  }
-  if (
-    isTransientOverloadError(err) ||
-    isHardQuotaOrModelBlockedError(err) ||
-    isModelNotFoundOrUnsupportedError(err)
-  ) {
-    return getOverloadedCascadeMessage(language);
-  }
-
-  const raw = getErrorText(err).trim();
-  if (!raw || raw.startsWith('{') || raw.includes('"error"')) {
-    return getOverloadedCascadeMessage(language);
-  }
-  return raw;
-}
-
-async function generateWithRetryAndFallback(
-  ai: GoogleGenAI,
-  params: {
-    contents: string;
-    config: Record<string, unknown>;
-  },
-  language: Language
-): Promise<{
-  text: string;
-  modelUsed: string;
-  modelId: string;
-  usedFallbackModel: boolean;
-}> {
-  let lastError: unknown = null;
-
-  for (let mIdx = 0; mIdx < GEMINI_MODEL_CASCADE.length; mIdx += 1) {
-    const model = GEMINI_MODEL_CASCADE[mIdx];
-    let activeConfig: Record<string, unknown> = { ...params.config };
-
-    for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: params.contents,
-          config: activeConfig as never,
-        });
-        const rawText = (response.text ?? '').trim();
-        if (!rawText) {
-          throw new Error(
-            language === 'en'
-              ? 'The model returned an empty response. Please try again.'
-              : 'Модель вернула пустой ответ. Повторите попытку.'
-          );
-        }
-        const displayName = MODEL_DISPLAY_NAMES[model] || model;
-        return {
-          text: rawText,
-          modelUsed: `${displayName} (${model})`,
-          modelId: model,
-          usedFallbackModel: mIdx > 0,
-        };
-      } catch (err) {
-        lastError = err;
-
-        if (isInvalidApiKeyError(err)) {
-          throw new Error(formatGeminiUserError(err, language));
-        }
-
-        if (isThinkingConfigError(err) && 'thinkingConfig' in activeConfig) {
-          const { thinkingConfig: _removed, ...restConfig } = activeConfig;
-          activeConfig = restConfig;
-          continue;
-        }
-
-        if (
-          isModelNotFoundOrUnsupportedError(err) ||
-          isHardQuotaOrModelBlockedError(err)
-        ) {
-          break;
-        }
-
-        if (isTransientOverloadError(err)) {
-          if (attempt < RETRY_DELAYS_MS.length) {
-            await sleep(RETRY_DELAYS_MS[attempt]);
-            continue;
-          }
-          break;
-        }
-
-        break;
-      }
-    }
-  }
-
-  if (lastError && isInvalidApiKeyError(lastError)) {
-    throw new Error(formatGeminiUserError(lastError, language));
-  }
-  throw new Error(getOverloadedCascadeMessage(language));
+  return formatGeminiCascadeError(err, language);
 }
 
 export async function clientAnalyzeProject(
   project: ProjectRecord,
-  language: Language = 'ru'
+  language: Language = 'ru',
+  compactMode = false
 ): Promise<ProjectAnalysis> {
   const apiKey = getClientGeminiApiKey();
   if (!apiKey) {
@@ -318,23 +113,21 @@ export async function clientAnalyzeProject(
     apiKey,
   });
 
-  const prompt = buildUidfProjectAnalysisPrompt(project, language);
-
-  const { text: rawText, modelUsed, modelId, usedFallbackModel } =
-    await generateWithRetryAndFallback(
+  const { parsed, modelUsed, modelId, usedFallbackModel } =
+    await generateWithCascadeAndContextReduction<unknown>({
       ai,
-      {
-        contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-          responseMimeType: 'application/json',
-          responseSchema: UIDF_ANALYSIS_RESPONSE_SCHEMA,
-        },
+      buildPrompt: (contextLevel) =>
+        buildUidfProjectAnalysisPrompt(project, language, contextLevel),
+      baseConfig: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        responseMimeType: 'application/json',
+        responseSchema: UIDF_ANALYSIS_RESPONSE_SCHEMA,
       },
-      language
-    );
+      language,
+      mode: 'analysis',
+      initialContextLevel: compactMode ? 'compact' : 'full',
+    });
 
-  const parsed = JSON.parse(rawText) as unknown;
   return normalizeUidfProjectAnalysisResponse(
     parsed,
     project,
@@ -348,7 +141,8 @@ export async function clientChatWithAnalyst(
   userMessage: string,
   newDocuments: LocalDocumentDigest[],
   currentEffectiveInputs?: FinancialInputs,
-  language: Language = 'ru'
+  language: Language = 'ru',
+  compactMode = false
 ): Promise<{
   reply: string;
   suggestedOverrides: Partial<FinancialInputs> | null;
@@ -369,29 +163,36 @@ export async function clientChatWithAnalyst(
     apiKey,
   });
 
-  const prompt = buildUidfAnalystChatPrompt({
-    project,
-    userMessage,
-    newDocuments,
-    currentEffectiveInputs,
-    language,
-  });
-
-  const { text: rawText, modelUsed, modelId, usedFallbackModel } =
-    await generateWithRetryAndFallback(
+  const { parsed, modelUsed, modelId, usedFallbackModel } =
+    await generateWithCascadeAndContextReduction<{
+      reply: string;
+      applyOverrides: boolean;
+      investmentAmount?: number;
+      monthlyRevenue?: number;
+      headcount?: number;
+      launchMonths?: number;
+      monthlyOpex?: number;
+    }>({
       ai,
-      {
-        contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: UIDF_CHAT_RESPONSE_SCHEMA,
-        },
+      buildPrompt: (contextLevel) =>
+        buildUidfAnalystChatPrompt({
+          project,
+          userMessage,
+          newDocuments,
+          currentEffectiveInputs,
+          language,
+          contextLevel,
+        }),
+      baseConfig: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: UIDF_CHAT_RESPONSE_SCHEMA,
       },
-      language
-    );
+      language,
+      mode: 'chat',
+      initialContextLevel: compactMode ? 'compact' : 'full',
+    });
 
-  const parsed = JSON.parse(rawText) as any;
   let suggestedOverrides: Partial<FinancialInputs> | null = null;
   if (parsed.applyOverrides) {
     suggestedOverrides = {};
@@ -424,6 +225,59 @@ export async function clientChatWithAnalyst(
   };
 }
 
+function isGatewayOrTimeoutStatus(status: number): boolean {
+  return status === 408 || status === 502 || status === 504;
+}
+
+function compactProjectDocumentsForRetry(project: ProjectRecord): ProjectRecord {
+  if (!project.documents?.length) return project;
+  return {
+    ...project,
+    documents: project.documents.slice(0, 6).map((doc) => ({
+      ...doc,
+      extractedText:
+        doc.extractedText.length > 4000
+          ? `${doc.extractedText.slice(0, 2800)}\n...\n${doc.extractedText.slice(-1000)}`
+          : doc.extractedText,
+    })),
+  };
+}
+
+async function fetchBackendWithCompactRetry(
+  url: string,
+  headers: Record<string, string>,
+  buildBody: (compactMode: boolean) => Record<string, unknown>
+): Promise<Response> {
+  let lastNetworkErr: unknown = null;
+
+  for (let attempt = 0; attempt <= 1; attempt += 1) {
+    const isRetry = attempt === 1;
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(buildBody(isRetry)),
+      });
+      if (!isRetry && isGatewayOrTimeoutStatus(res.status)) {
+        await new Promise((r) => setTimeout(r, 500));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastNetworkErr = err;
+      if (!isRetry) {
+        await new Promise((r) => setTimeout(r, 500));
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastNetworkErr instanceof Error
+    ? lastNetworkErr
+    : new Error('Network error');
+}
+
 export async function analyzeProjectSmart(
   project: ProjectRecord,
   language: Language = 'ru',
@@ -441,11 +295,15 @@ export async function analyzeProjectSmart(
       if (sessionToken) {
         headers.Authorization = `Bearer ${sessionToken}`;
       }
-      const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}/analyze`, {
-        method: 'POST',
+      const res = await fetchBackendWithCompactRetry(
+        `/api/projects/${encodeURIComponent(project.id)}/analyze`,
         headers,
-        body: JSON.stringify({ project, language }),
-      });
+        (compact) => ({
+          project: compact ? compactProjectDocumentsForRetry(project) : project,
+          language,
+          compactMode: compact,
+        })
+      );
 
       if (res.ok) {
         const data = (await res.json()) as { ok?: boolean; analysis?: ProjectAnalysis };
@@ -460,28 +318,20 @@ export async function analyzeProjectSmart(
           error?: string;
         } | null;
         if (errPayload?.code !== 'NO_API_KEY') {
-          throw new Error(errPayload?.error || formatGeminiUserError(null, language));
+          throw new Error(errPayload?.error || getOverloadedCascadeMessage(language));
         }
       }
     } catch (err) {
-      // If it's a real non-key backend/overload error (not network/404/NO_API_KEY), surface it
-      if (
-        err instanceof Error &&
-        !(err instanceof TypeError) &&
-        !getClientGeminiApiKey()
-      ) {
-        throw err;
-      }
-      if (err instanceof Error && !(err instanceof TypeError)) {
-        // Only fall back to client key if user actually has a client key configured
-        if (!getClientGeminiApiKey()) {
-          throw err;
+      if (!getClientGeminiApiKey()) {
+        if (err instanceof TypeError || (err instanceof Error && err.name === 'AbortError')) {
+          throw new Error(getOverloadedCascadeMessage(language));
         }
+        throw err instanceof Error ? err : new Error(getOverloadedCascadeMessage(language));
       }
     }
   }
 
-  const analysis = await clientAnalyzeProject(project, language);
+  const analysis = await clientAnalyzeProject(project, language, Boolean(useServerKey));
   return { analysis, usedFallbackNoServerKey: true };
 }
 
@@ -512,17 +362,23 @@ export async function chatWithAnalystSmart(
       if (sessionToken) {
         headers.Authorization = `Bearer ${sessionToken}`;
       }
-      const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}/chat`, {
-        method: 'POST',
+      const res = await fetchBackendWithCompactRetry(
+        `/api/projects/${encodeURIComponent(project.id)}/chat`,
         headers,
-        body: JSON.stringify({
-          project,
+        (compact) => ({
+          project: compact ? compactProjectDocumentsForRetry(project) : project,
           message: userMessage,
-          newDocuments,
+          newDocuments: compact
+            ? newDocuments.map((d) => ({
+                ...d,
+                extractedText: d.extractedText.slice(0, 6000),
+              }))
+            : newDocuments,
           currentEffectiveInputs,
           language,
-        }),
-      });
+          compactMode: compact,
+        })
+      );
 
       if (res.ok) {
         const data = (await res.json()) as {
@@ -553,14 +409,15 @@ export async function chatWithAnalystSmart(
           error?: string;
         } | null;
         if (errPayload?.code !== 'NO_API_KEY') {
-          throw new Error(errPayload?.error || formatGeminiUserError(null, language));
+          throw new Error(errPayload?.error || getOverloadedCascadeMessage(language));
         }
       }
     } catch (err) {
-      if (err instanceof Error && !(err instanceof TypeError)) {
-        if (!getClientGeminiApiKey()) {
-          throw err;
+      if (!getClientGeminiApiKey()) {
+        if (err instanceof TypeError || (err instanceof Error && err.name === 'AbortError')) {
+          throw new Error(getOverloadedCascadeMessage(language));
         }
+        throw err instanceof Error ? err : new Error(getOverloadedCascadeMessage(language));
       }
     }
   }
@@ -570,7 +427,8 @@ export async function chatWithAnalystSmart(
     userMessage,
     newDocuments,
     currentEffectiveInputs,
-    language
+    language,
+    Boolean(useServerKey)
   );
   return { ...resClient, usedFallbackNoServerKey: true };
 }
