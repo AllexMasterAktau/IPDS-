@@ -1,12 +1,18 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import type {
-  DialogueMessage,
   FinancialInputs,
   Language,
   LocalDocumentDigest,
   ProjectAnalysis,
   ProjectRecord,
 } from '../src/types/ipds';
+import {
+  buildUidfAnalystChatPrompt,
+  buildUidfProjectAnalysisPrompt,
+  normalizeUidfProjectAnalysisResponse,
+  UIDF_ANALYSIS_RESPONSE_SCHEMA,
+  UIDF_CHAT_RESPONSE_SCHEMA,
+} from '../src/utils/uidfAnalysis';
 
 /**
  * Инициализация клиента Gemini API строго на стороне сервера.
@@ -252,467 +258,35 @@ async function generateWithRetryAndFallback(
   throw new Error(getOverloadedCascadeMessage(language));
 }
 
-function buildDocumentsContext(documents: LocalDocumentDigest[]): string {
-  if (!documents.length) {
-    return 'Пользователь не прикрепил локальные документы. Проведи оценку на базе названия, региона, отрасли и комментария к проекту, явно указав допущения.';
-  }
-  return documents
-    .map(
-      (doc, idx) =>
-        `--- ДОКУМЕНТ #${idx + 1}: ${doc.name} (${doc.fileType}, ${doc.charCount} симв.) ---\n${doc.extractedText}`
-    )
-    .join('\n\n');
-}
-
 export async function analyzeProjectWithGemini(
   project: ProjectRecord,
   language: Language = 'ru',
   clientApiKey?: string
 ): Promise<ProjectAnalysis> {
   const ai = getGeminiClient(clientApiKey);
-  const regionLabel =
-    project.region === 'Свой вариант' && project.customRegion
-      ? project.customRegion
-      : project.region;
-  const targetLangInstruction =
-    language === 'en' ? 'in English' : 'на русском языке';
-  const hasMissingActivityFields =
-    !project.businessScope?.trim() ||
-    !project.activityType?.trim() ||
-    !project.okedCode?.trim();
-
-  const prompt = `Ты — жёсткий инвестиционный комитет и старший проектный/правовой аналитик системы «IPDS Терминал» (Intelligent Business Systems).
-Проведи глубокий независимый аудит проекта (НЕ пересказывай слепо цифры из документов инициатора — подвергай их стресс-проверке и критической переоценке) в трёх контурах («Цифры и экономика», «Риски и ограничения», «Рекомендации»). Все текстовые поля результата сформируй строго ${targetLangInstruction}.
-
-ПАСПОРТ ПРОЕКТА:
-- Название проекта: ${project.projectName}
-- Инициатор / Контакт: ${project.fullName}
-- Регион реализации: ${regionLabel}
-- Валюта расчётов: ${project.currencyCode} (${project.currencySymbol})
-- Категория / отрасль: ${project.category || 'Не указана'}
-- Род деятельности: ${project.businessScope?.trim() || 'НЕ УКАЗАН (требуется определить и предложить)'}
-- Вид деятельности: ${project.activityType?.trim() || 'НЕ УКАЗАН (требуется определить и предложить)'}
-- Код ОКЭД / ОКВЭД / классификатор: ${project.okedCode?.trim() || 'НЕ УКАЗАН (требуется определить и предложить)'}
-- Комментарий инициатора: ${project.comment || 'Нет дополнительного комментария'}
-
-ЛОКАЛЬНО ИЗВЛЕЧЁННЫЙ КОНТЕКСТ ДОКУМЕНТОВ (файлы не загружались в облако, прочитаны на устройстве пользователя):
-${buildDocumentsContext(project.documents)}
-
-ОБЯЗАТЕЛЬНЫЕ ПРАВИЛА ЖЁСТКОГО АУДИТА И ПРАВОВОГО СРЕЗА:
-1. ПРАВОВОЙ И РЕГУЛЯТОРНЫЙ СРЕЗ ПО РЕГИОНУ «${regionLabel}» (legalCompliance):
-   - Проверь проект по применимому законодательству региона «${regionLabel}» (для Казахстана: НК РК, ПК РК, ГК РК, УК РК; для РФ: НК РФ, ГК РФ, УК РФ, законы о лицензировании/бизнесе; для иного/Международного региона: применимые налоговые, предпринимательские, гражданские, уголовно-правовые и отраслевые нормы):
-     * taxCodeChecks: Налоговый кодекс (спецрежимы vs ОУР, НДС, налоги на ФОТ, налоги у источника);
-     * entrepreneurialCodeChecks: Предпринимательский кодекс / нормы регулирования бизнеса;
-     * civilCodeChecks: Гражданский кодекс (договорная обвязка, ИС, ответственность, залоги);
-     * criminalCodeRisks: Уголовный кодекс (уголовно-правовые риски: безлицензионная деятельность, налоги, фиктивные сделки, AML/персональные данные);
-     * industryLicensingRequirements: отраслевое лицензирование, разрешения и сертификация;
-     * legalStopFactors: 2–4 правовых стоп-фактора.
-   - Если род деятельности, вид деятельности или код ОКЭД не заполнены (${hasMissingActivityFields ? 'СЕЙЧАС НЕ ЗАПОЛНЕНЫ' : 'заполнены'}), обязательно заполни missingFieldsWarning, установи activityClassificationStatus = "missing_suggested" (или "provided", если все 3 указаны) и предложи suggestedBusinessScope, suggestedActivityType и suggestedOkedCode на базе описания и документов.
-2. НЕЗАВИСИМАЯ ПЕРЕОЦЕНКА ТЕРМИНАЛА (independentValuation И baselineInputs):
-   - В baselineInputs заложи реалистичную оценку терминала (с учётом скрытых затрат, оборотного капитала и буфера), а не слепой пересказ бизнес-плана.
-   - В independentValuation сопоставь «Заявлено в документах» vs «Реалистичная оценка терминала»: стоимость бизнеса сейчас (claimedProjectValue vs realisticProjectValueRange + valuationMethodology), реальная сумма инвестиций (claimedInvestment vs realisticInvestmentAmount + investmentGapExplanation), реальные сроки окупаемости (claimedPayback vs realisticPaybackBase и realisticPaybackStress + paybackComment).
-3. АУДИТ ЖЁСТКОГО ИНВЕСТ-КОМИТЕТА (investmentCommitteeVerdict + committeeAudit):
-   - Вынеси вердикт GO, CONDITIONAL_GO или NO_GO и краткое жёсткое обоснование (investmentCommitteeVerdictReason).
-   - Проверь: unitEconomicsCheck, demandAndPainCheck, competitiveMoatCheck, teamAndSkinInTheGame, stressTestSummary, exitAndTrancheLogic.
-   - Заполни unverifiedRedFlags («Данные не подтверждены / Красный флаг: ...» или EN equivalent) и 4–6 вопросов в founderHardQuestions.
-4. МАТЕМАТИКА И КОНТУРЫ:
-   - Все денежные суммы (investmentAmount, monthlyRevenue, monthlyOpex, payrollPerEmployeeMonthly, costStructure.amount) в полных единицах валюты (${project.currencyCode}). Сумма costStructure.amount ≈ investmentAmount, сумма sharePct ≈ 100%.
-   - В risks покрой все 5 контуров: market, legal, operational, hr, regional.
-   - В recommendations сформируй 4 блока: analystConclusion, riskMitigationMeasures, crisisAndBottleneckPlan, growthPlanAndMetrics.`;
+  const prompt = buildUidfProjectAnalysisPrompt(project, language);
 
   const { text: rawText, modelUsed, modelId, usedFallbackModel } =
     await generateWithRetryAndFallback(
-    ai,
-    {
-      contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            executiveSummary: {
-              type: Type.STRING,
-              description: 'Краткое инвестиционное резюме проекта (3-5 предложений).',
-            },
-            investmentCommitteeVerdict: {
-              type: Type.STRING,
-              description: 'Одно из: GO, CONDITIONAL_GO, NO_GO',
-            },
-            investmentCommitteeVerdictReason: {
-              type: Type.STRING,
-              description: 'Жёсткое обоснование вердикта инвест-комитета.',
-            },
-            baselineInputs: {
-              type: Type.OBJECT,
-              properties: {
-                investmentAmount: {
-                  type: Type.NUMBER,
-                  description: 'Реалистичная сумма инвестиций (CAPEX) в полных единицах валюты.',
-                },
-                monthlyRevenue: {
-                  type: Type.NUMBER,
-                  description: 'Реалистичная ежемесячная выручка после выхода на режим, в полных единицах валюты.',
-                },
-                headcount: {
-                  type: Type.INTEGER,
-                  description: 'Предполагаемое количество сотрудников (чел.).',
-                },
-                launchMonths: {
-                  type: Type.INTEGER,
-                  description: 'Реалистичный срок запуска в месяцах (целое число, 1-36).',
-                },
-                monthlyOpex: {
-                  type: Type.NUMBER,
-                  description: 'Совокупные ежемесячные операционные расходы (ФОТ, аренда, сырьё, маркетинг, налоги) в полных единицах валюты.',
-                },
-                workingCapitalReservePct: {
-                  type: Type.NUMBER,
-                  description: 'Резерв на запуск и оборотный капитал в % от инвестиций (обычно 10-25).',
-                },
-              },
-              required: [
-                'investmentAmount',
-                'monthlyRevenue',
-                'headcount',
-                'launchMonths',
-                'monthlyOpex',
-                'workingCapitalReservePct',
-              ],
-            },
-            payrollPerEmployeeMonthly: {
-              type: Type.NUMBER,
-              description: 'Средние ежемесячные затраты на одного сотрудника (ФОТ + налоги) в выбранной валюте.',
-            },
-            costStructure: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  category: { type: Type.STRING },
-                  amount: { type: Type.NUMBER },
-                  sharePct: { type: Type.NUMBER },
-                  note: { type: Type.STRING },
-                },
-                required: ['category', 'amount', 'sharePct', 'note'],
-              },
-            },
-            revenueDrivers: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: 'Ключевые драйверы выручки и монетизации (3-5 пунктов).',
-            },
-            unitEconomicsSummary: {
-              type: Type.STRING,
-              description: 'Пояснение структуры затрат, маржинальности и логики окупаемости.',
-            },
-            independentValuation: {
-              type: Type.OBJECT,
-              properties: {
-                claimedProjectValue: { type: Type.STRING },
-                realisticProjectValueRange: { type: Type.STRING },
-                valuationMethodology: { type: Type.STRING },
-                claimedInvestment: { type: Type.STRING },
-                realisticInvestmentAmount: { type: Type.STRING },
-                investmentGapExplanation: { type: Type.STRING },
-                claimedPayback: { type: Type.STRING },
-                realisticPaybackBase: { type: Type.STRING },
-                realisticPaybackStress: { type: Type.STRING },
-                paybackComment: { type: Type.STRING },
-              },
-              required: [
-                'claimedProjectValue',
-                'realisticProjectValueRange',
-                'valuationMethodology',
-                'claimedInvestment',
-                'realisticInvestmentAmount',
-                'investmentGapExplanation',
-                'claimedPayback',
-                'realisticPaybackBase',
-                'realisticPaybackStress',
-                'paybackComment',
-              ],
-            },
-            committeeAudit: {
-              type: Type.OBJECT,
-              properties: {
-                unitEconomicsCheck: { type: Type.STRING },
-                demandAndPainCheck: { type: Type.STRING },
-                competitiveMoatCheck: { type: Type.STRING },
-                teamAndSkinInTheGame: { type: Type.STRING },
-                stressTestSummary: { type: Type.STRING },
-                exitAndTrancheLogic: { type: Type.STRING },
-                unverifiedRedFlags: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-                founderHardQuestions: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-              },
-              required: [
-                'unitEconomicsCheck',
-                'demandAndPainCheck',
-                'competitiveMoatCheck',
-                'teamAndSkinInTheGame',
-                'stressTestSummary',
-                'exitAndTrancheLogic',
-                'unverifiedRedFlags',
-                'founderHardQuestions',
-              ],
-            },
-            legalCompliance: {
-              type: Type.OBJECT,
-              properties: {
-                jurisdictionSummary: { type: Type.STRING },
-                activityClassificationStatus: {
-                  type: Type.STRING,
-                  description: 'Одно из: provided, missing_suggested',
-                },
-                suggestedBusinessScope: { type: Type.STRING },
-                suggestedActivityType: { type: Type.STRING },
-                suggestedOkedCode: { type: Type.STRING },
-                missingFieldsWarning: { type: Type.STRING },
-                taxCodeChecks: { type: Type.STRING },
-                entrepreneurialCodeChecks: { type: Type.STRING },
-                civilCodeChecks: { type: Type.STRING },
-                criminalCodeRisks: { type: Type.STRING },
-                industryLicensingRequirements: { type: Type.STRING },
-                legalStopFactors: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-              },
-              required: [
-                'jurisdictionSummary',
-                'activityClassificationStatus',
-                'suggestedBusinessScope',
-                'suggestedActivityType',
-                'suggestedOkedCode',
-                'missingFieldsWarning',
-                'taxCodeChecks',
-                'entrepreneurialCodeChecks',
-                'civilCodeChecks',
-                'criminalCodeRisks',
-                'industryLicensingRequirements',
-                'legalStopFactors',
-              ],
-            },
-            risks: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  dimension: {
-                    type: Type.STRING,
-                    description: 'Одно из: market, legal, operational, hr, regional',
-                  },
-                  dimensionLabel: {
-                    type: Type.STRING,
-                    description: 'Название контура риска (например: Рыночный риск, Правовой риск, Операционный риск, Кадровый риск, Региональный риск)',
-                  },
-                  title: { type: Type.STRING },
-                  severity: {
-                    type: Type.STRING,
-                    description: 'Одно из: high, medium, low',
-                  },
-                  description: { type: Type.STRING },
-                  mitigation: { type: Type.STRING },
-                },
-                required: [
-                  'dimension',
-                  'dimensionLabel',
-                  'title',
-                  'severity',
-                  'description',
-                  'mitigation',
-                ],
-              },
-            },
-            assumptions: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: 'Ключевые допущения финансовой модели (3-6 пунктов).',
-            },
-            preLaunchSteps: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: 'Приоритетные шаги до запуска и привлечения финансирования (3-5 пунктов).',
-            },
-            recommendations: {
-              type: Type.OBJECT,
-              properties: {
-                analystConclusion: { type: Type.STRING },
-                riskMitigationMeasures: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-                crisisAndBottleneckPlan: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-                growthPlanAndMetrics: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-              },
-              required: [
-                'analystConclusion',
-                'riskMitigationMeasures',
-                'crisisAndBottleneckPlan',
-                'growthPlanAndMetrics',
-              ],
-            },
-          },
-          required: [
-            'executiveSummary',
-            'investmentCommitteeVerdict',
-            'investmentCommitteeVerdictReason',
-            'baselineInputs',
-            'payrollPerEmployeeMonthly',
-            'costStructure',
-            'revenueDrivers',
-            'unitEconomicsSummary',
-            'independentValuation',
-            'committeeAudit',
-            'legalCompliance',
-            'risks',
-            'assumptions',
-            'preLaunchSteps',
-            'recommendations',
-          ],
+      ai,
+      {
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          responseMimeType: 'application/json',
+          responseSchema: UIDF_ANALYSIS_RESPONSE_SCHEMA,
         },
       },
-    },
+      language
+    );
+
+  const parsed = JSON.parse(rawText) as unknown;
+  return normalizeUidfProjectAnalysisResponse(
+    parsed,
+    project,
+    { modelUsed, modelId, usedFallbackModel },
     language
   );
-
-  const parsed = JSON.parse(rawText) as Omit<
-    ProjectAnalysis,
-    'currencyCode' | 'currencySymbol' | 'generatedAt' | 'modelUsed'
-  >;
-
-  const normalizedRisks = (parsed.risks ?? []).map((risk, index) => {
-    const dim = (['market', 'legal', 'operational', 'hr', 'regional'].includes(risk.dimension)
-      ? risk.dimension
-      : 'operational') as ProjectAnalysis['risks'][number]['dimension'];
-    const sev = (['high', 'medium', 'low'].includes(risk.severity)
-      ? risk.severity
-      : 'medium') as ProjectAnalysis['risks'][number]['severity'];
-
-    return {
-      id: `risk_${index + 1}`,
-      dimension: dim,
-      dimensionLabel: risk.dimensionLabel || 'Риск проекта',
-      title: risk.title || 'Риск',
-      severity: sev,
-      description: risk.description || '',
-      mitigation: risk.mitigation || '',
-    };
-  });
-
-  const rawVerdict = String(parsed.investmentCommitteeVerdict || '').toUpperCase().trim();
-  const normalizedVerdict: ProjectAnalysis['investmentCommitteeVerdict'] =
-    rawVerdict === 'GO' || rawVerdict === 'CONDITIONAL_GO' || rawVerdict === 'NO_GO'
-      ? rawVerdict
-      : 'CONDITIONAL_GO';
-
-  const rawVal = (parsed.independentValuation || {}) as Partial<
-    NonNullable<ProjectAnalysis['independentValuation']>
-  >;
-  const normalizedValuation = {
-    claimedProjectValue: String(rawVal.claimedProjectValue || '—').trim(),
-    realisticProjectValueRange: String(rawVal.realisticProjectValueRange || '—').trim(),
-    valuationMethodology: String(rawVal.valuationMethodology || '').trim(),
-    claimedInvestment: String(rawVal.claimedInvestment || '—').trim(),
-    realisticInvestmentAmount: String(rawVal.realisticInvestmentAmount || '—').trim(),
-    investmentGapExplanation: String(rawVal.investmentGapExplanation || '').trim(),
-    claimedPayback: String(rawVal.claimedPayback || '—').trim(),
-    realisticPaybackBase: String(rawVal.realisticPaybackBase || '—').trim(),
-    realisticPaybackStress: String(rawVal.realisticPaybackStress || '—').trim(),
-    paybackComment: String(rawVal.paybackComment || '').trim(),
-  };
-
-  const rawAudit = (parsed.committeeAudit || {}) as Partial<
-    NonNullable<ProjectAnalysis['committeeAudit']>
-  >;
-  const normalizedAudit = {
-    unitEconomicsCheck: String(rawAudit.unitEconomicsCheck || '').trim(),
-    demandAndPainCheck: String(rawAudit.demandAndPainCheck || '').trim(),
-    competitiveMoatCheck: String(rawAudit.competitiveMoatCheck || '').trim(),
-    teamAndSkinInTheGame: String(rawAudit.teamAndSkinInTheGame || '').trim(),
-    stressTestSummary: String(rawAudit.stressTestSummary || '').trim(),
-    exitAndTrancheLogic: String(rawAudit.exitAndTrancheLogic || '').trim(),
-    unverifiedRedFlags: Array.isArray(rawAudit.unverifiedRedFlags)
-      ? rawAudit.unverifiedRedFlags.map((s) => String(s || '').trim()).filter(Boolean)
-      : [],
-    founderHardQuestions: Array.isArray(rawAudit.founderHardQuestions)
-      ? rawAudit.founderHardQuestions.map((s) => String(s || '').trim()).filter(Boolean)
-      : [],
-  };
-
-  const rawLegal = (parsed.legalCompliance || {}) as Partial<
-    NonNullable<ProjectAnalysis['legalCompliance']>
-  >;
-  const normalizedLegal = {
-    jurisdictionSummary: String(rawLegal.jurisdictionSummary || '').trim(),
-    activityClassificationStatus: (hasMissingActivityFields
-      ? 'missing_suggested'
-      : rawLegal.activityClassificationStatus === 'missing_suggested'
-      ? 'missing_suggested'
-      : 'provided') as 'provided' | 'missing_suggested',
-    suggestedBusinessScope: String(
-      rawLegal.suggestedBusinessScope || project.businessScope || ''
-    ).trim(),
-    suggestedActivityType: String(
-      rawLegal.suggestedActivityType || project.activityType || ''
-    ).trim(),
-    suggestedOkedCode: String(rawLegal.suggestedOkedCode || project.okedCode || '').trim(),
-    missingFieldsWarning: String(rawLegal.missingFieldsWarning || '').trim(),
-    taxCodeChecks: String(rawLegal.taxCodeChecks || '').trim(),
-    entrepreneurialCodeChecks: String(rawLegal.entrepreneurialCodeChecks || '').trim(),
-    civilCodeChecks: String(rawLegal.civilCodeChecks || '').trim(),
-    criminalCodeRisks: String(rawLegal.criminalCodeRisks || '').trim(),
-    industryLicensingRequirements: String(rawLegal.industryLicensingRequirements || '').trim(),
-    legalStopFactors: Array.isArray(rawLegal.legalStopFactors)
-      ? rawLegal.legalStopFactors.map((s) => String(s || '').trim()).filter(Boolean)
-      : [],
-  };
-
-  return {
-    executiveSummary: parsed.executiveSummary,
-    investmentCommitteeVerdict: normalizedVerdict,
-    investmentCommitteeVerdictReason: String(parsed.investmentCommitteeVerdictReason || '').trim(),
-    currencyCode: project.currencyCode,
-    currencySymbol: project.currencySymbol,
-    baselineInputs: {
-      investmentAmount: Math.max(1, Math.round(parsed.baselineInputs.investmentAmount)),
-      monthlyRevenue: Math.max(1, Math.round(parsed.baselineInputs.monthlyRevenue)),
-      headcount: Math.max(1, Math.round(parsed.baselineInputs.headcount)),
-      launchMonths: Math.max(1, Math.round(parsed.baselineInputs.launchMonths)),
-      monthlyOpex: Math.max(1, Math.round(parsed.baselineInputs.monthlyOpex)),
-      workingCapitalReservePct: Math.max(
-        0,
-        Math.min(50, Math.round(parsed.baselineInputs.workingCapitalReservePct))
-      ),
-    },
-    payrollPerEmployeeMonthly: Math.max(1, Math.round(parsed.payrollPerEmployeeMonthly)),
-    costStructure: parsed.costStructure ?? [],
-    revenueDrivers: parsed.revenueDrivers ?? [],
-    unitEconomicsSummary: parsed.unitEconomicsSummary ?? '',
-    independentValuation: normalizedValuation,
-    committeeAudit: normalizedAudit,
-    legalCompliance: normalizedLegal,
-    risks: normalizedRisks,
-    assumptions: parsed.assumptions ?? [],
-    preLaunchSteps: parsed.preLaunchSteps ?? [],
-    recommendations: parsed.recommendations,
-    generatedAt: new Date().toISOString(),
-    modelUsed,
-    modelId,
-    usedFallbackModel,
-  };
 }
 
 export async function chatWithAnalystGemini(
@@ -730,107 +304,27 @@ export async function chatWithAnalystGemini(
   usedFallbackModel: boolean;
 }> {
   const ai = getGeminiClient(clientApiKey);
-  const regionLabel =
-    project.region === 'Свой вариант' && project.customRegion
-      ? project.customRegion
-      : project.region;
-
-  const historyText = project.dialogue
-    .slice(-12)
-    .map(
-      (msg: DialogueMessage) =>
-        `[${msg.role === 'user' ? 'Инициатор' : 'Аналитик IPDS'}]: ${msg.content}`
-    )
-    .join('\n\n');
-
-  const newDocsBlock =
-    newDocuments.length > 0
-      ? `\nНОВЫЕ ЛОКАЛЬНЫЕ ДОКУМЕНТЫ, ПРИКРЕПЛЁННЫЕ К ЭТОМУ СООБЩЕНИЮ:\n${buildDocumentsContext(newDocuments)}`
-      : '';
-
-  const currentModelBlock = currentEffectiveInputs
-    ? `\nТЕКУЩИЕ АКТУАЛЬНЫЕ ЦИФРЫ В МОДЕЛИ (${project.currencyCode}):
-- Сумма инвестиций: ${currentEffectiveInputs.investmentAmount}
-- Ежемесячная выручка: ${currentEffectiveInputs.monthlyRevenue}
-- Штат: ${currentEffectiveInputs.headcount} чел.
-- Срок запуска: ${currentEffectiveInputs.launchMonths} мес.
-- Ежемесячный OPEX: ${currentEffectiveInputs.monthlyOpex}`
-    : '';
-
-  const existingContoursBlock = project.analysis
-    ? `\nТЕКУЩИЕ ВЫВОДЫ ПО 3 КОНТУРАМ И КОМИТЕТУ:
-- Вердикт комитета: ${project.analysis.investmentCommitteeVerdict || 'CONDITIONAL_GO'} (${project.analysis.investmentCommitteeVerdictReason || ''})
-- Контур 1 (Цифры): ${project.analysis.executiveSummary}
-- Независимая переоценка: стоимость=${project.analysis.independentValuation?.realisticProjectValueRange || '—'}; инвест=${project.analysis.independentValuation?.realisticInvestmentAmount || '—'}; окупаемость=${project.analysis.independentValuation?.realisticPaybackBase || '—'} / стресс=${project.analysis.independentValuation?.realisticPaybackStress || '—'}
-- Красные флаги: ${(project.analysis.committeeAudit?.unverifiedRedFlags || []).join('; ') || 'нет'}
-- Правовой срез (${regionLabel}, ОКЭД=${project.okedCode || project.analysis.legalCompliance?.suggestedOkedCode || 'не указан'}): ${(project.analysis.legalCompliance?.legalStopFactors || []).join('; ') || '—'}
-- Контур 2 (Риски): ${project.analysis.risks.map((r) => `${r.title} (${r.severity})`).join('; ')}
-- Контур 3 (Рекомендации): ${
-        project.analysis.recommendations?.analystConclusion ||
-        'Рекомендации формируются на базе контуров Цифры и Риски.'
-      }`
-    : '';
-
-  const replyLangInstruction =
-    language === 'en' ? 'in English' : 'на русском языке';
-
-  const prompt = `Ты — старший инвестиционный и правовой аналитик жёсткого инвест-комитета «IPDS Терминал» (Intelligent Business Systems).
-Отвечай предметно, критически, без приукрашивания и строго ${replyLangInstruction}, опираясь на сохранённый паспорт проекта (включая регион, род/вид деятельности и код ОКЭД), правовые нормы региона «${regionLabel}» (Налоговый, Предпринимательский, Гражданский, Уголовный кодексы, лицензирование), независимую переоценку, три контура анализа («Цифры», «Риски», «Рекомендации»), предыдущую переписку и прикреплённые локальные файлы.
-
-ПАСПОРТ ПРОЕКТА:
-- Проект: ${project.projectName}
-- Регион: ${regionLabel} (${project.currencyCode})
-- Категория: ${project.category || 'Не указана'}
-- Род деятельности: ${project.businessScope?.trim() || 'Не указан'}
-- Вид деятельности: ${project.activityType?.trim() || 'Не указан'}
-- Код ОКЭД / классификатор: ${project.okedCode?.trim() || 'Не указан'}
-- Комментарий: ${project.comment || 'Нет'}
-${currentModelBlock}
-${existingContoursBlock}
-
-РАНЕЕ ЗАГРУЖЕННЫЕ ДОКУМЕНТЫ:
-${buildDocumentsContext(project.documents)}
-${newDocsBlock}
-
-ИСТОРИЯ ДИАЛОГА:
-${historyText || 'Диалог только начат.'}
-
-НОВЫЙ ВОПРОС / ЗАПРОС ПОЛЬЗОВАТЕЛЯ:
-${userMessage}
-
-Если пользователь просит пересчитать или скорректировать какие-либо финансовые параметры (инвестиции, выручку, штат, срок запуска, OPEX) на основе новых данных или сценария, заполни объект suggestedOverrides (иначе оставь applyOverrides = false).`;
+  const prompt = buildUidfAnalystChatPrompt({
+    project,
+    userMessage,
+    newDocuments,
+    currentEffectiveInputs,
+    language,
+  });
 
   const { text: rawText, modelUsed, modelId, usedFallbackModel } =
     await generateWithRetryAndFallback(
-    ai,
-    {
-      contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            reply: {
-              type: Type.STRING,
-              description: 'Развёрнутый, чёткий ответ инвестиционного аналитика с опорой на документы и цифры.',
-            },
-            applyOverrides: {
-              type: Type.BOOLEAN,
-              description: 'true только если пользователь явно просил изменить цифры модели или новые документы требуют корректировки параметров.',
-            },
-            investmentAmount: { type: Type.NUMBER },
-            monthlyRevenue: { type: Type.NUMBER },
-            headcount: { type: Type.INTEGER },
-            launchMonths: { type: Type.INTEGER },
-            monthlyOpex: { type: Type.NUMBER },
-          },
-          required: ['reply', 'applyOverrides'],
+      ai,
+      {
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: UIDF_CHAT_RESPONSE_SCHEMA,
         },
       },
-    },
-    language
-  );
+      language
+    );
 
   const parsed = JSON.parse(rawText) as {
     reply: string;

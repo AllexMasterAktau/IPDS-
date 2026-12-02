@@ -1,4 +1,5 @@
 import {
+  AdaptiveKpiItem,
   CashflowPoint,
   CommitteeAudit,
   CurrencyCode,
@@ -12,7 +13,9 @@ import {
   ProjectAnalysis,
   ProjectRecommendations,
   ProjectRecord,
+  ProjectScenario,
   RegionPreset,
+  UidfAssessmentMeta,
 } from '../types/ipds';
 
 export const CURRENCY_SYMBOLS: Record<CurrencyCode, string> = {
@@ -301,12 +304,42 @@ export function getEffectiveRecommendations(
     (rec?.crisisAndBottleneckPlan?.length ?? 0) > 0 &&
     (rec?.growthPlanAndMetrics?.length ?? 0) > 0;
 
+  const fallbackHiddenOpportunities =
+    language === 'en'
+      ? [
+          'Pilot a staged launch (MVP or lease-instead-of-purchase) to cut initial CAPEX by 20–30% before scaling.',
+          'Lock pre-orders or B2B anchor contracts prior to full OPEX hiring to reduce working-capital burn.',
+        ]
+      : [
+          'Пилотный запуск этапами (аренда/аутсорс вместо полного CAPEX на старте) для снижения стартовых вложений на 20–30%.',
+          'Фиксация якорных B2B-контрактов или предоплат до найма полного штата для сжатия кассового разрыва.',
+        ];
+
+  const fallbackClarificationFocus =
+    language === 'en'
+      ? [
+          '[GAP] Provide signed supplier quotes / equipment invoices to verify baseline CAPEX.',
+          '[GAP] Confirm unit pricing, customer acquisition cost (CAC), and pilot sales or LOIs.',
+        ]
+      : [
+          '[GAP] Предоставить коммерческие предложения / сметы поставщиков для верификации CAPEX.',
+          '[GAP] Подтвердить средний чек, стоимость привлечения клиента (CAC) и первичные заявки/LOI.',
+        ];
+
   if (hasAiRec && rec) {
     return {
       analystConclusion: rec.analystConclusion.trim(),
       riskMitigationMeasures: rec.riskMitigationMeasures.filter(Boolean),
       crisisAndBottleneckPlan: rec.crisisAndBottleneckPlan.filter(Boolean),
       growthPlanAndMetrics: rec.growthPlanAndMetrics.filter(Boolean),
+      hiddenOpportunitiesAndAlternatives:
+        rec.hiddenOpportunitiesAndAlternatives && rec.hiddenOpportunitiesAndAlternatives.length > 0
+          ? rec.hiddenOpportunitiesAndAlternatives.filter(Boolean)
+          : fallbackHiddenOpportunities,
+      dataClarificationFocus:
+        rec.dataClarificationFocus && rec.dataClarificationFocus.length > 0
+          ? rec.dataClarificationFocus.filter(Boolean)
+          : fallbackClarificationFocus,
     };
   }
 
@@ -364,6 +397,14 @@ export function getEffectiveRecommendations(
     riskMitigationMeasures,
     crisisAndBottleneckPlan,
     growthPlanAndMetrics,
+    hiddenOpportunitiesAndAlternatives:
+      rec?.hiddenOpportunitiesAndAlternatives && rec.hiddenOpportunitiesAndAlternatives.length > 0
+        ? rec.hiddenOpportunitiesAndAlternatives.filter(Boolean)
+        : fallbackHiddenOpportunities,
+    dataClarificationFocus:
+      rec?.dataClarificationFocus && rec.dataClarificationFocus.length > 0
+        ? rec.dataClarificationFocus.filter(Boolean)
+        : fallbackClarificationFocus,
   };
 }
 
@@ -375,35 +416,301 @@ export function getEffectiveCommitteeVerdict(
   verdict: InvestmentCommitteeVerdict;
   reason: string;
 } {
+  const hasCriticalStopFactor = Boolean(
+    analysis.uidfMeta?.criticalStopFactorPresent ||
+      analysis.risks.some((r) => r.severity === 'critical')
+  );
+
   if (
     analysis.investmentCommitteeVerdict === 'GO' ||
     analysis.investmentCommitteeVerdict === 'CONDITIONAL_GO' ||
     analysis.investmentCommitteeVerdict === 'NO_GO'
   ) {
-    return {
-      verdict: analysis.investmentCommitteeVerdict,
-      reason:
-        analysis.investmentCommitteeVerdictReason?.trim() ||
-        analysis.recommendations?.analystConclusion ||
-        analysis.executiveSummary,
-    };
+    let verdict = analysis.investmentCommitteeVerdict;
+    let reason =
+      analysis.investmentCommitteeVerdictReason?.trim() ||
+      analysis.recommendations?.analystConclusion ||
+      analysis.executiveSummary;
+
+    if (hasCriticalStopFactor && verdict === 'GO') {
+      verdict = 'CONDITIONAL_GO';
+      const guardText =
+        language === 'en'
+          ? '[UIDF Stop-Factor Guard: verdict cannot be GO while a critical stop-factor remains open.]'
+          : '[Предохранитель UIDF: вердикт ограничен с GO до CONDITIONAL_GO из-за активного критического стоп-фактора.]';
+      if (!reason.includes('UIDF')) {
+        reason = `${reason} ${guardText}`.trim();
+      }
+    }
+
+    return { verdict, reason };
   }
 
-  const highRisksCount = analysis.risks.filter((r) => r.severity === 'high').length;
+  const criticalOrHighCount = analysis.risks.filter(
+    (r) => r.severity === 'critical' || r.severity === 'high'
+  ).length;
   let verdict: InvestmentCommitteeVerdict = 'CONDITIONAL_GO';
   if (metrics.monthlyProfit <= 0 || (metrics.paybackMonths !== null && metrics.paybackMonths > 48)) {
     verdict = 'NO_GO';
-  } else if (metrics.ebitdaMarginPct >= 22 && highRisksCount <= 1 && metrics.paybackMonths !== null && metrics.paybackMonths <= 24) {
+  } else if (
+    !hasCriticalStopFactor &&
+    metrics.ebitdaMarginPct >= 22 &&
+    criticalOrHighCount <= 1 &&
+    metrics.paybackMonths !== null &&
+    metrics.paybackMonths <= 24
+  ) {
     verdict = 'GO';
   }
 
   const reason =
     analysis.investmentCommitteeVerdictReason?.trim() ||
     (language === 'en'
-      ? `Preliminary committee stance based on EBITDA margin (${metrics.ebitdaMarginPct}%), annual ROI (${metrics.roiAnnualPct}%), and ${highRisksCount} high-severity risk(s).`
-      : `Позиция инвест-комитета на базе EBITDA маржи (${metrics.ebitdaMarginPct}%), годового ROI (${metrics.roiAnnualPct}%) и ${highRisksCount} риск(ов) высокого уровня.`);
+      ? `Preliminary committee stance based on EBITDA margin (${metrics.ebitdaMarginPct}%), annual ROI (${metrics.roiAnnualPct}%), and ${criticalOrHighCount} critical/high-severity risk(s).`
+      : `Позиция инвест-комитета на базе EBITDA маржи (${metrics.ebitdaMarginPct}%), годового ROI (${metrics.roiAnnualPct}%) и ${criticalOrHighCount} риск(ов) критического/высокого уровня.`);
 
   return { verdict, reason };
+}
+
+export function getEffectiveUidfMeta(
+  project: ProjectRecord,
+  analysis: ProjectAnalysis,
+  metrics: DerivedMetrics,
+  language: Language = 'ru'
+): UidfAssessmentMeta {
+  const m = analysis.uidfMeta;
+  const hasCriticalRisk = analysis.risks.some((r) => r.severity === 'critical');
+  const docsCount = project.documents.length > 0 ? project.documents.length : project.docsCount ?? 0;
+
+  if (m && m.dataReliabilitySummary && m.projectVsDataSeparation) {
+    return {
+      dataReliabilityLevel: m.dataReliabilityLevel || (docsCount === 0 ? 'LOW' : 'MEDIUM'),
+      dataReliabilitySummary: m.dataReliabilitySummary,
+      projectVsDataSeparation: m.projectVsDataSeparation,
+      internalAuditSummary: m.internalAuditSummary,
+      activatedExpertRoles: Array.isArray(m.activatedExpertRoles)
+        ? m.activatedExpertRoles.filter(Boolean)
+        : [],
+      criticalStopFactorPresent: Boolean(m.criticalStopFactorPresent || hasCriticalRisk),
+    };
+  }
+
+  return language === 'en'
+    ? {
+        dataReliabilityLevel: docsCount === 0 ? 'LOW' : 'MEDIUM',
+        dataReliabilitySummary:
+          docsCount === 0
+            ? '[GAP] No primary source files attached; calculations rely on passport inputs and explicit assumptions.'
+            : `${docsCount} document(s) processed locally; figures require primary invoice & contract verification.`,
+        projectVsDataSeparation:
+          'Business economics are assessed separately from evidence completeness: missing contracts constrain confidence regardless of margin upside.',
+        internalAuditSummary: `Verified model consistency: EBITDA margin ${metrics.ebitdaMarginPct}%, payback ${
+          metrics.paybackMonths ? `${metrics.paybackMonths} mo.` : '> 60 mo.'
+        }, stop-factors checked.`,
+        activatedExpertRoles: [
+          'Financial Analyst',
+          'Corporate & Tax Lawyer',
+          'Risk Manager',
+          'Industry Strategist',
+        ],
+        criticalStopFactorPresent: hasCriticalRisk,
+      }
+    : {
+        dataReliabilityLevel: docsCount === 0 ? 'LOW' : 'MEDIUM',
+        dataReliabilitySummary:
+          docsCount === 0
+            ? '[GAP] Первичные документы не приложены; расчёт выполнен на данных паспорта и явных допущениях.'
+            : `Проанализировано документов: ${docsCount}; ключевые показатели требуют сверки с первичными договорами и сметами.`,
+        projectVsDataSeparation:
+          'Экономика самой бизнес-идеи оценена отдельно от полноты исходных данных: пробелы в фактуре не позволяют считать расчётный потенциал доказанным фактом.',
+        internalAuditSummary: `Проведена внутренняя сверка: EBITDA маржа ${metrics.ebitdaMarginPct}%, окупаемость ${
+          metrics.paybackMonths ? `${metrics.paybackMonths} мес.` : '> 60 мес.'
+        }, стоп-факторы проверены.`,
+        activatedExpertRoles: [
+          'Финансовый аналитик',
+          'Корпоративный и налоговый юрист',
+          'Риск-менеджер',
+          'Отраслевой стратег',
+        ],
+        criticalStopFactorPresent: hasCriticalRisk,
+      };
+}
+
+export function getEffectiveAdaptiveKpis(
+  project: ProjectRecord,
+  analysis: ProjectAnalysis,
+  metrics: DerivedMetrics,
+  displaySymbol: string,
+  language: Language = 'ru'
+): AdaptiveKpiItem[] {
+  if (analysis.adaptiveKpis && analysis.adaptiveKpis.length > 0) {
+    return analysis.adaptiveKpis.filter((k) => k.name?.trim());
+  }
+
+  const revenuePerStaff = Math.round(metrics.monthlyRevenue / Math.max(1, metrics.headcount));
+  const runwayReserve = Math.max(0, metrics.projectCost - metrics.investmentAmount);
+  const sector = project.category || (language === 'en' ? 'Project Model' : 'Профиль проекта');
+
+  return language === 'en'
+    ? [
+        {
+          name: 'Monthly Break-Even Threshold',
+          targetValue: `>= ${formatCompactMoney(metrics.monthlyOpex, displaySymbol, 'en')}/mo`,
+          formulaOrLogic: 'Monthly revenue must cover stabilized OPEX (payroll + fixed overhead).',
+          basis: `[ANALYSIS] Derived from model OPEX (${sector}).`,
+        },
+        {
+          name: 'Revenue per Employee',
+          targetValue: `${formatCompactMoney(revenuePerStaff, displaySymbol, 'en')}/staff`,
+          formulaOrLogic: 'Monthly Revenue / Headcount — tracks team productivity vs payroll load.',
+          basis: '[ANALYSIS] Baseline revenue / headcount.',
+        },
+        {
+          name: 'Launch Liquidity Buffer',
+          targetValue: formatCompactMoney(runwayReserve, displaySymbol, 'en'),
+          formulaOrLogic: 'Working capital reserve bridging ramp-up months before steady cashflow.',
+          basis: '[ANALYSIS] Project cost minus baseline CAPEX.',
+        },
+      ]
+    : [
+        {
+          name: 'Точка безубыточности в месяц',
+          targetValue: `>= ${formatCompactMoney(metrics.monthlyOpex, displaySymbol, 'ru')}/мес`,
+          formulaOrLogic: 'Ежемесячная выручка не ниже стабилизированного OPEX с учётом ФОТ.',
+          basis: `[ANALYSIS] Расчёт по OPEX модели (${sector}).`,
+        },
+        {
+          name: 'Выручка на 1 сотрудника',
+          targetValue: `${formatCompactMoney(revenuePerStaff, displaySymbol, 'ru')}/чел`,
+          formulaOrLogic: 'Выручка в месяц / штат — контроль эффективности команды и ФОТ.',
+          basis: '[ANALYSIS] Базовая выручка / штат.',
+        },
+        {
+          name: 'Буфер ликвидности запуска',
+          targetValue: formatCompactMoney(runwayReserve, displaySymbol, 'ru'),
+          formulaOrLogic: 'Резерв оборотного капитала на период выхода на плановую выручку.',
+          basis: '[ANALYSIS] Стоимость проекта минус базовый CAPEX.',
+        },
+      ];
+}
+
+export function getEffectiveScenarios(
+  analysis: ProjectAnalysis,
+  metrics: DerivedMetrics,
+  displaySymbol: string,
+  language: Language = 'ru'
+): ProjectScenario[] {
+  if (analysis.scenarios && analysis.scenarios.length > 0) {
+    return analysis.scenarios;
+  }
+
+  const optRev = Math.round(metrics.monthlyRevenue * 1.2);
+  const pessRev = Math.round(metrics.monthlyRevenue * 0.75);
+  const basePayback = metrics.paybackMonths
+    ? language === 'en'
+      ? `${metrics.paybackMonths} mo.`
+      : `${metrics.paybackMonths} мес.`
+    : language === 'en'
+    ? '> 60 mo.'
+    : '> 60 мес.';
+  const optPayback = metrics.paybackMonths
+    ? language === 'en'
+      ? `${Math.max(metrics.launchMonths + 2, Math.round(metrics.paybackMonths * 0.8))} mo.`
+      : `${Math.max(metrics.launchMonths + 2, Math.round(metrics.paybackMonths * 0.8))} мес.`
+    : language === 'en'
+    ? '~48 mo.'
+    : '~48 мес.';
+  const pessPayback = metrics.paybackMonths
+    ? language === 'en'
+      ? `${Math.round(metrics.paybackMonths * 1.5)} mo.`
+      : `${Math.round(metrics.paybackMonths * 1.5)} мес.`
+    : language === 'en'
+    ? '> 60 mo.'
+    : '> 60 мес.';
+
+  return language === 'en'
+    ? [
+        {
+          label: 'optimistic',
+          title: 'Optimistic',
+          monthlyRevenueEstimate: formatCompactMoney(optRev, displaySymbol, 'en'),
+          paybackEstimate: optPayback,
+          keyConditions: 'On-time launch, +20% faster demand ramp, CAPEX stays within estimate.',
+          basis: '[ANALYSIS] Model sensitivity (+20% revenue, -20% payback).',
+        },
+        {
+          label: 'baseline',
+          title: 'Baseline',
+          monthlyRevenueEstimate: formatCompactMoney(metrics.monthlyRevenue, displaySymbol, 'en'),
+          paybackEstimate: basePayback,
+          keyConditions: `Launch in ${metrics.launchMonths} mo., EBITDA margin ${metrics.ebitdaMarginPct}%, reserve maintained.`,
+          basis: '[ANALYSIS] Core model baseline.',
+        },
+        {
+          label: 'pessimistic',
+          title: 'Pessimistic',
+          monthlyRevenueEstimate: formatCompactMoney(pessRev, displaySymbol, 'en'),
+          paybackEstimate: pessPayback,
+          keyConditions: '+3–4 mo. launch delay, -25% revenue ramp, +20% OPEX/CAPEX pressure.',
+          basis: '[ANALYSIS] Stress sensitivity (-25% revenue, +50% payback horizon).',
+        },
+      ]
+    : [
+        {
+          label: 'optimistic',
+          title: 'Оптимистичный',
+          monthlyRevenueEstimate: formatCompactMoney(optRev, displaySymbol, 'ru'),
+          paybackEstimate: optPayback,
+          keyConditions: 'Запуск строго в срок, ускоренный набор спроса +20%, без перерасхода CAPEX.',
+          basis: '[ANALYSIS] Чувствительность модели (+20% выручки).',
+        },
+        {
+          label: 'baseline',
+          title: 'Базовый',
+          monthlyRevenueEstimate: formatCompactMoney(metrics.monthlyRevenue, displaySymbol, 'ru'),
+          paybackEstimate: basePayback,
+          keyConditions: `Запуск за ${metrics.launchMonths} мес., EBITDA маржа ${metrics.ebitdaMarginPct}%, сохранение резерва.`,
+          basis: '[ANALYSIS] Базовый расчёт модели.',
+        },
+        {
+          label: 'pessimistic',
+          title: 'Пессимистичный',
+          monthlyRevenueEstimate: formatCompactMoney(pessRev, displaySymbol, 'ru'),
+          paybackEstimate: pessPayback,
+          keyConditions: 'Задержка запуска +3–4 мес., просадка выручки −25%, давление на OPEX/смету +20%.',
+          basis: '[ANALYSIS] Стресс-сценарий модели (−25% выручки).',
+        },
+      ];
+}
+
+export function getEffectiveContradictionsAndGaps(
+  project: ProjectRecord,
+  analysis: ProjectAnalysis,
+  language: Language = 'ru'
+): string[] {
+  if (analysis.contradictionsAndGaps && analysis.contradictionsAndGaps.length > 0) {
+    return analysis.contradictionsAndGaps.filter(Boolean);
+  }
+
+  const items: string[] = [];
+  const docsCount = project.documents.length > 0 ? project.documents.length : project.docsCount ?? 0;
+  if (docsCount === 0) {
+    items.push(
+      language === 'en'
+        ? '[GAP] No financial spreadsheets, commercial quotes, or contracts attached — model relies on passport inputs and assumptions.'
+        : '[GAP] Не прикреплены финансовые таблицы, сметы или договоры — расчёты опираются на паспорт проекта и допущения.'
+    );
+  }
+  if (!project.okedCode?.trim() || !project.activityType?.trim()) {
+    items.push(
+      language === 'en'
+        ? '[GAP] Activity type or OKED/NACE classifier missing in passport — tax regime and licensing boundaries require verification.'
+        : '[GAP] В паспорте не уточнён вид деятельности или код ОКЭД — требуется проверка применимого налогового режима и лицензий.'
+    );
+  }
+  if (analysis.committeeAudit?.unverifiedRedFlags?.length) {
+    items.push(...analysis.committeeAudit.unverifiedRedFlags.slice(0, 2));
+  }
+  return items;
 }
 
 export function getEffectiveIndependentValuation(

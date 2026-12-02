@@ -30,12 +30,16 @@ import {
   formatCompactMoney,
   formatMoney,
   getCurrencySymbol,
+  getEffectiveAdaptiveKpis,
   getEffectiveCommitteeAudit,
   getEffectiveCommitteeVerdict,
+  getEffectiveContradictionsAndGaps,
   getEffectiveIndependentValuation,
   getEffectiveInputs,
   getEffectiveLegalCompliance,
   getEffectiveRecommendations,
+  getEffectiveScenarios,
+  getEffectiveUidfMeta,
   getFxConversionFactor,
   getRegionDisplayLabel,
   normalizeCurrencyCode,
@@ -77,6 +81,13 @@ const RISK_DIMENSION_IDS: ('all' | RiskDimension)[] = [
 
 function getSeverityMeta(severity: RiskSeverity, language: Language, isLight = false) {
   const t = getTranslations(language);
+  if (severity === 'critical') {
+    return {
+      label: t.report.severity.critical,
+      icon: <ShieldAlert className="w-3.5 h-3.5 shrink-0" />,
+      cls: isLight ? 'text-rose-900 font-bold' : 'text-rose-300 font-bold',
+    };
+  }
   if (severity === 'high') {
     return {
       label: t.report.severity.high,
@@ -177,6 +188,26 @@ export const ReportView: React.FC<ReportViewProps> = ({
     return getEffectiveLegalCompliance(project, analysis, language);
   }, [project, analysis, language]);
 
+  const uidfMeta = useMemo(() => {
+    if (!analysis || !metrics) return null;
+    return getEffectiveUidfMeta(project, analysis, metrics, language);
+  }, [project, analysis, metrics, language]);
+
+  const adaptiveKpis = useMemo(() => {
+    if (!analysis || !metrics) return [];
+    return getEffectiveAdaptiveKpis(project, analysis, metrics, displaySymbol, language);
+  }, [project, analysis, metrics, displaySymbol, language]);
+
+  const scenarios = useMemo(() => {
+    if (!analysis || !metrics) return [];
+    return getEffectiveScenarios(analysis, metrics, displaySymbol, language);
+  }, [analysis, metrics, displaySymbol, language]);
+
+  const contradictionsAndGaps = useMemo(() => {
+    if (!analysis) return [];
+    return getEffectiveContradictionsAndGaps(project, analysis, language);
+  }, [project, analysis, language]);
+
   if (
     !analysis ||
     !effectiveInputs ||
@@ -185,7 +216,8 @@ export const ReportView: React.FC<ReportViewProps> = ({
     !committeeVerdict ||
     !independentValuation ||
     !committeeAudit ||
-    !legalCompliance
+    !legalCompliance ||
+    !uidfMeta
   ) {
     return (
       <div className="w-full max-w-[1600px] mx-auto py-12 px-4 sm:px-8 lg:px-10">
@@ -368,9 +400,9 @@ export const ReportView: React.FC<ReportViewProps> = ({
         </div>
       )}
 
-      {/* Вердикт жёсткого инвест-комитета */}
+      {/* Вердикт и итоговая оценка (UIDF) */}
       <section
-        className={`no-print rounded-xl border p-4 sm:p-5 space-y-1.5 shadow-[0_2px_10px_rgba(22,24,26,0.03)] ${
+        className={`no-print rounded-xl border p-4 sm:p-5 space-y-2.5 shadow-[0_2px_10px_rgba(22,24,26,0.03)] ${
           committeeVerdict.verdict === 'GO'
             ? 'bg-emerald-50/70 border-emerald-300'
             : committeeVerdict.verdict === 'NO_GO'
@@ -383,21 +415,61 @@ export const ReportView: React.FC<ReportViewProps> = ({
             <Gavel className="w-4 h-4 text-[#9A6E2E] shrink-0" />
             <span>{t.report.verdictTitle}</span>
           </div>
-          <span
-            className={`px-2.5 py-1 rounded-md text-xs font-bold border ${
-              committeeVerdict.verdict === 'GO'
-                ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
-                : committeeVerdict.verdict === 'NO_GO'
-                ? 'bg-rose-100 border-rose-300 text-rose-900'
-                : 'bg-amber-100 border-amber-300 text-amber-900'
-            }`}
-          >
-            {t.report.verdictLabels[committeeVerdict.verdict]}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                uidfMeta.dataReliabilityLevel === 'HIGH'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : uidfMeta.dataReliabilityLevel === 'LOW'
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : 'bg-[#FFFFFF] border-[#D8C7A5] text-[#5C6066]'
+              }`}
+            >
+              {t.report.uidfReliabilityTitle}:{' '}
+              {t.report.uidfReliabilityLevels[uidfMeta.dataReliabilityLevel]}
+            </span>
+            <span
+              className={`px-2.5 py-1 rounded-md text-xs font-bold border ${
+                committeeVerdict.verdict === 'GO'
+                  ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
+                  : committeeVerdict.verdict === 'NO_GO'
+                  ? 'bg-rose-100 border-rose-300 text-rose-900'
+                  : 'bg-amber-100 border-amber-300 text-amber-900'
+              }`}
+            >
+              {t.report.verdictLabels[committeeVerdict.verdict]}
+            </span>
+          </div>
         </div>
-        <p className="text-xs sm:text-[13px] text-[#1E2022] leading-snug">
+        <p className="text-xs sm:text-[13px] text-[#1E2022] leading-snug break-words [overflow-wrap:anywhere]">
           {committeeVerdict.reason}
         </p>
+        <div className="pt-2 border-t border-black/10 grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px] leading-snug">
+          <div className="rounded-lg bg-white/80 border border-black/10 p-2.5 space-y-0.5 min-w-0">
+            <div className="font-semibold text-[#9A6E2E]">{t.report.uidfReliabilityTitle}</div>
+            <div className="text-[#3A3D42] break-words [overflow-wrap:anywhere]">
+              {uidfMeta.dataReliabilitySummary}
+            </div>
+          </div>
+          <div className="rounded-lg bg-white/80 border border-black/10 p-2.5 space-y-0.5 min-w-0">
+            <div className="font-semibold text-[#9A6E2E]">{t.report.uidfProjectVsDataLabel}</div>
+            <div className="text-[#3A3D42] break-words [overflow-wrap:anywhere]">
+              {uidfMeta.projectVsDataSeparation}
+            </div>
+          </div>
+          <div className="rounded-lg bg-white/80 border border-black/10 p-2.5 space-y-0.5 min-w-0">
+            <div className="font-semibold text-[#9A6E2E]">{t.report.uidfInternalAuditLabel}</div>
+            <div className="text-[#3A3D42] break-words [overflow-wrap:anywhere]">
+              {uidfMeta.internalAuditSummary}
+            </div>
+          </div>
+        </div>
+        {uidfMeta.activatedExpertRoles.length > 0 && (
+          <div className="text-[11px] text-[#5C6066] break-words [overflow-wrap:anywhere]">
+            <span className="font-semibold text-[#1E2022]">{t.report.uidfRolesLabel}:</span>{' '}
+            {uidfMeta.activatedExpertRoles.join(' · ')}
+          </div>
+        )}
       </section>
 
       {/* 6 ключевых показателей проекта */}
@@ -759,6 +831,75 @@ export const ReportView: React.FC<ReportViewProps> = ({
             ))}
           </div>
         </div>
+
+        {/* Сценарии развития проекта и адаптивные KPI */}
+        {scenarios.length > 0 && (
+          <div className="rounded-xl bg-[#FAF8F3] border border-[#D8C7A5] shadow-[0_2px_10px_rgba(22,24,26,0.03)] p-4 sm:p-5 space-y-3">
+            <h4 className="text-sm font-bold text-[#1E2022]">{t.report.scenariosTitle}</h4>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {scenarios.map((sc) => (
+                <div
+                  key={`${sc.label}_${sc.title}`}
+                  className="rounded-lg bg-[#FFFFFF] border border-[#E5E0D5] p-3.5 space-y-1.5 text-xs leading-snug min-w-0"
+                >
+                  <div className="font-bold text-[#9A6E2E] break-words [overflow-wrap:anywhere]">
+                    {sc.title}
+                  </div>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 pt-0.5">
+                    <span className="text-[11px] text-[#5C6066]">{t.report.scenarioRevenueLabel}:</span>
+                    <span className="font-mono-tabular font-semibold text-[#1E2022]">
+                      {sc.monthlyRevenueEstimate}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="text-[11px] text-[#5C6066]">{t.report.scenarioPaybackLabel}:</span>
+                    <span className="font-mono-tabular font-semibold text-[#1E2022]">
+                      {sc.paybackEstimate}
+                    </span>
+                  </div>
+                  <p className="text-[#3A3D42] pt-1 border-t border-[#EDE8DC] break-words [overflow-wrap:anywhere]">
+                    <span className="font-semibold text-[#1E2022]">{t.report.scenarioConditionsLabel}: </span>
+                    {sc.keyConditions}
+                  </p>
+                  {sc.basis && (
+                    <div className="text-[11px] text-[#5C6066] break-words [overflow-wrap:anywhere]">
+                      <span className="font-semibold">{t.report.basisPrefix}</span> {sc.basis}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {adaptiveKpis.length > 0 && (
+          <div className="rounded-xl bg-[#FAF8F3] border border-[#E5E0D5] shadow-[0_2px_10px_rgba(22,24,26,0.03)] p-4 sm:p-5 space-y-3">
+            <h4 className="text-sm font-bold text-[#1E2022]">{t.report.adaptiveKpisTitle}</h4>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {adaptiveKpis.map((kpi, idx) => (
+                <div
+                  key={`${kpi.name}_${idx}`}
+                  className="rounded-lg bg-[#FFFFFF] border border-[#E5E0D5] p-3 space-y-1 text-xs leading-snug min-w-0"
+                >
+                  <div className="font-semibold text-[#1E2022] break-words [overflow-wrap:anywhere]">
+                    {kpi.name}
+                  </div>
+                  <div className="font-mono-tabular font-bold text-[#9A6E2E] break-words [overflow-wrap:anywhere]">
+                    {kpi.targetValue}
+                  </div>
+                  <p className="text-[#3A3D42] break-words [overflow-wrap:anywhere]">
+                    {kpi.formulaOrLogic}
+                  </p>
+                  {kpi.basis && (
+                    <div className="text-[11px] text-[#5C6066] pt-1 border-t border-[#EDE8DC] break-words [overflow-wrap:anywhere]">
+                      <span className="font-semibold">{t.report.basisPrefix}</span> {kpi.basis}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* КОНТУР 2: Риски и ограничения */}
@@ -802,6 +943,12 @@ export const ReportView: React.FC<ReportViewProps> = ({
                 </div>
                 <h4 className="text-sm font-semibold text-[#1E2022] leading-snug">{risk.title}</h4>
                 <p className="text-xs text-[#5C6066] leading-snug">{risk.description}</p>
+                {risk.basis && (
+                  <div className="text-[11px] text-[#5C6066] leading-snug break-words [overflow-wrap:anywhere]">
+                    <span className="font-semibold text-[#1E2022]">{t.report.basisPrefix}</span>{' '}
+                    {risk.basis}
+                  </div>
+                )}
                 <div className="pt-1.5 border-t border-[#E5E0D5] text-xs leading-snug">
                   <span className="text-[#9A6E2E] font-semibold">
                     {t.report.mitigationPrefix}{' '}
@@ -812,6 +959,21 @@ export const ReportView: React.FC<ReportViewProps> = ({
             );
           })}
         </div>
+
+        {contradictionsAndGaps.length > 0 && (
+          <div className="rounded-xl bg-[#FAF8F3] border border-[#D8C7A5] shadow-[0_2px_10px_rgba(22,24,26,0.03)] p-4 space-y-2">
+            <h4 className="text-sm font-semibold text-[#1E2022]">
+              {t.report.contradictionsGapsTitle}
+            </h4>
+            <ul className="space-y-1 text-xs text-[#3A3D42] leading-snug list-disc pl-4">
+              {contradictionsAndGaps.map((item, i) => (
+                <li key={i} className="break-words [overflow-wrap:anywhere]">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
           <div className="rounded-xl bg-[#FAF8F3] border border-[#E5E0D5] shadow-[0_2px_10px_rgba(22,24,26,0.03)] p-4 space-y-2">
@@ -1031,6 +1193,40 @@ export const ReportView: React.FC<ReportViewProps> = ({
             </ul>
           </div>
         </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          {recommendations.hiddenOpportunitiesAndAlternatives &&
+            recommendations.hiddenOpportunitiesAndAlternatives.length > 0 && (
+              <div className="rounded-xl bg-[#FAF8F3] border border-[#D8C7A5] shadow-[0_2px_10px_rgba(22,24,26,0.03)] p-4 space-y-2">
+                <h4 className="text-sm font-semibold text-[#9A6E2E] leading-snug">
+                  {t.report.recOpportunitiesTitle}
+                </h4>
+                <ul className="space-y-1 text-xs text-[#3A3D42] leading-snug list-disc pl-4">
+                  {recommendations.hiddenOpportunitiesAndAlternatives.map((item, i) => (
+                    <li key={i} className="break-words [overflow-wrap:anywhere]">
+                      {item}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+          {recommendations.dataClarificationFocus &&
+            recommendations.dataClarificationFocus.length > 0 && (
+              <div className="rounded-xl bg-[#FAF8F3] border border-[#E5E0D5] shadow-[0_2px_10px_rgba(22,24,26,0.03)] p-4 space-y-2">
+                <h4 className="text-sm font-semibold text-[#1E2022] leading-snug">
+                  {t.report.recClarificationTitle}
+                </h4>
+                <ul className="space-y-1 text-xs text-[#3A3D42] leading-snug list-disc pl-4">
+                  {recommendations.dataClarificationFocus.map((item, i) => (
+                    <li key={i} className="break-words [overflow-wrap:anywhere]">
+                      {item}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+        </div>
       </section>
 
       {/* ========================================================================
@@ -1075,8 +1271,8 @@ export const ReportView: React.FC<ReportViewProps> = ({
             </div>
           </div>
 
-          {/* Вердикт комитета в печатной версии */}
-          <div className="print-break-avoid w-full max-w-full box-border rounded-lg border border-amber-300 bg-amber-50 p-4 text-xs space-y-1.5">
+          {/* Вердикт комитета и UIDF-оценка в печатной версии */}
+          <div className="print-break-avoid w-full max-w-full box-border rounded-lg border border-amber-300 bg-amber-50 p-4 text-xs space-y-2">
             <div className="flex flex-wrap items-start justify-between gap-2 font-bold text-slate-900 min-w-0">
               <span className="shrink-0">{t.report.verdictTitle}</span>
               <span className="break-words [overflow-wrap:anywhere] whitespace-normal min-w-0">
@@ -1086,6 +1282,26 @@ export const ReportView: React.FC<ReportViewProps> = ({
             <p className="text-slate-700 leading-relaxed break-words [overflow-wrap:anywhere] whitespace-normal">
               {committeeVerdict.reason}
             </p>
+            <div className="pt-2 border-t border-amber-200 space-y-1 text-[11px] text-slate-700 break-words [overflow-wrap:anywhere]">
+              <div>
+                <span className="font-semibold text-slate-900">{t.report.uidfReliabilityTitle}:</span>{' '}
+                {t.report.uidfReliabilityLevels[uidfMeta.dataReliabilityLevel]} — {uidfMeta.dataReliabilitySummary}
+              </div>
+              <div>
+                <span className="font-semibold text-slate-900">{t.report.uidfProjectVsDataLabel}:</span>{' '}
+                {uidfMeta.projectVsDataSeparation}
+              </div>
+              <div>
+                <span className="font-semibold text-slate-900">{t.report.uidfInternalAuditLabel}:</span>{' '}
+                {uidfMeta.internalAuditSummary}
+              </div>
+              {uidfMeta.activatedExpertRoles.length > 0 && (
+                <div>
+                  <span className="font-semibold text-slate-900">{t.report.uidfRolesLabel}:</span>{' '}
+                  {uidfMeta.activatedExpertRoles.join(' · ')}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* 6 KPI в PDF */}
@@ -1183,6 +1399,43 @@ export const ReportView: React.FC<ReportViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {scenarios.length > 0 && (
+              <div className="grid grid-cols-3 gap-3 text-xs pt-2 w-full max-w-full">
+                {scenarios.map((sc) => (
+                  <div
+                    key={`${sc.label}_${sc.title}`}
+                    className="print-break-avoid min-w-0 box-border rounded-lg border border-slate-200 p-3.5 space-y-1"
+                  >
+                    <div className="font-bold text-amber-800 break-words [overflow-wrap:anywhere]">
+                      {sc.title}
+                    </div>
+                    <div className="text-slate-700 font-mono-tabular">
+                      {t.report.scenarioRevenueLabel}: {sc.monthlyRevenueEstimate}
+                    </div>
+                    <div className="text-slate-700 font-mono-tabular">
+                      {t.report.scenarioPaybackLabel}: {sc.paybackEstimate}
+                    </div>
+                    <div className="text-slate-600 break-words [overflow-wrap:anywhere]">
+                      {sc.keyConditions}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {adaptiveKpis.length > 0 && (
+              <div className="print-break-avoid w-full max-w-full box-border rounded-lg border border-slate-200 p-3.5 space-y-1.5 text-xs">
+                <div className="font-semibold text-slate-900">{t.report.adaptiveKpisTitle}</div>
+                <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                  {adaptiveKpis.map((kpi, idx) => (
+                    <li key={`${kpi.name}_${idx}`} className="break-words [overflow-wrap:anywhere]">
+                      <span className="font-semibold">{kpi.name}:</span> {kpi.targetValue} — {kpi.formulaOrLogic}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
 
           {/* Контур 2 в PDF */}
@@ -1249,6 +1502,11 @@ export const ReportView: React.FC<ReportViewProps> = ({
                     <div className="text-slate-600 leading-snug break-words [overflow-wrap:anywhere]">
                       {risk.description}
                     </div>
+                    {risk.basis && (
+                      <div className="text-[11px] text-slate-500 leading-snug break-words [overflow-wrap:anywhere]">
+                        <span className="font-semibold">{t.report.basisPrefix}</span> {risk.basis}
+                      </div>
+                    )}
                     <div className="text-slate-700 pt-1.5 border-t border-slate-100 break-words [overflow-wrap:anywhere]">
                       <span className="font-semibold">{t.report.pdfMitigationShort}: </span>
                       {risk.mitigation}
@@ -1257,6 +1515,17 @@ export const ReportView: React.FC<ReportViewProps> = ({
                 );
               })}
             </div>
+
+            {contradictionsAndGaps.length > 0 && (
+              <div className="print-break-avoid w-full max-w-full box-border rounded-lg border border-slate-200 p-3.5 text-xs space-y-1">
+                <div className="font-semibold text-slate-900">{t.report.contradictionsGapsTitle}</div>
+                <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                  {contradictionsAndGaps.map((item, idx) => (
+                    <li key={idx} className="break-words [overflow-wrap:anywhere]">{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-4 pt-2 text-xs w-full max-w-full">
               <div className="print-break-avoid min-w-0">
@@ -1333,6 +1602,30 @@ export const ReportView: React.FC<ReportViewProps> = ({
                   ))}
                 </ul>
               </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-xs w-full max-w-full">
+              {recommendations.hiddenOpportunitiesAndAlternatives &&
+                recommendations.hiddenOpportunitiesAndAlternatives.length > 0 && (
+                  <div className="print-break-avoid min-w-0 box-border rounded-lg border border-slate-200 p-3.5 space-y-1">
+                    <div className="font-semibold text-amber-800">{t.report.recOpportunitiesTitle}</div>
+                    <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                      {recommendations.hiddenOpportunitiesAndAlternatives.map((item, i) => (
+                        <li key={i} className="break-words [overflow-wrap:anywhere]">{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              {recommendations.dataClarificationFocus &&
+                recommendations.dataClarificationFocus.length > 0 && (
+                  <div className="print-break-avoid min-w-0 box-border rounded-lg border border-slate-200 p-3.5 space-y-1">
+                    <div className="font-semibold text-slate-900">{t.report.recClarificationTitle}</div>
+                    <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                      {recommendations.dataClarificationFocus.map((item, i) => (
+                        <li key={i} className="break-words [overflow-wrap:anywhere]">{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
             </div>
           </div>
 

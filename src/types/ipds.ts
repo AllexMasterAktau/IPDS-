@@ -65,7 +65,7 @@ export interface CostBreakdownItem {
 }
 
 export type RiskDimension = 'market' | 'legal' | 'operational' | 'hr' | 'regional';
-export type RiskSeverity = 'high' | 'medium' | 'low';
+export type RiskSeverity = 'critical' | 'high' | 'medium' | 'low';
 
 export interface RiskItem {
   id: string;
@@ -75,6 +75,34 @@ export interface RiskItem {
   severity: RiskSeverity;
   description: string;
   mitigation: string;
+  basis?: string;
+}
+
+export type DataReliabilityLevel = 'HIGH' | 'MEDIUM' | 'LOW';
+
+export interface UidfAssessmentMeta {
+  dataReliabilityLevel: DataReliabilityLevel;
+  dataReliabilitySummary: string;
+  projectVsDataSeparation: string;
+  internalAuditSummary: string;
+  activatedExpertRoles: string[];
+  criticalStopFactorPresent?: boolean;
+}
+
+export interface AdaptiveKpiItem {
+  name: string;
+  targetValue: string;
+  formulaOrLogic: string;
+  basis: string;
+}
+
+export interface ProjectScenario {
+  label: 'optimistic' | 'baseline' | 'pessimistic';
+  title: string;
+  monthlyRevenueEstimate: string;
+  paybackEstimate: string;
+  keyConditions: string;
+  basis: string;
 }
 
 export interface ProjectRecommendations {
@@ -82,6 +110,8 @@ export interface ProjectRecommendations {
   riskMitigationMeasures: string[];
   crisisAndBottleneckPlan: string[];
   growthPlanAndMetrics: string[];
+  hiddenOpportunitiesAndAlternatives?: string[];
+  dataClarificationFocus?: string[];
 }
 
 export type InvestmentCommitteeVerdict = 'GO' | 'CONDITIONAL_GO' | 'NO_GO';
@@ -129,6 +159,7 @@ export interface ProjectAnalysis {
   executiveSummary: string;
   investmentCommitteeVerdict?: InvestmentCommitteeVerdict;
   investmentCommitteeVerdictReason?: string;
+  uidfMeta?: UidfAssessmentMeta;
   currencyCode: string;
   currencySymbol: string;
   baselineInputs: FinancialInputs;
@@ -136,9 +167,12 @@ export interface ProjectAnalysis {
   costStructure: CostBreakdownItem[];
   revenueDrivers: string[];
   unitEconomicsSummary: string;
+  adaptiveKpis?: AdaptiveKpiItem[];
+  scenarios?: ProjectScenario[];
   independentValuation?: IndependentValuation;
   committeeAudit?: CommitteeAudit;
   legalCompliance?: LegalComplianceCut;
+  contradictionsAndGaps?: string[];
   risks: RiskItem[];
   assumptions: string[];
   preLaunchSteps: string[];

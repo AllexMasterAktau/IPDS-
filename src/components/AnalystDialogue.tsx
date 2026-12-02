@@ -35,10 +35,13 @@ import {
   getCurrencySymbol,
   getEffectiveCommitteeAudit,
   getEffectiveCommitteeVerdict,
+  getEffectiveContradictionsAndGaps,
   getEffectiveIndependentValuation,
   getEffectiveInputs,
   getEffectiveLegalCompliance,
   getEffectiveRecommendations,
+  getEffectiveScenarios,
+  getEffectiveUidfMeta,
   getFxConversionFactor,
   getRegionDefaults,
   getRegionDisplayLabel,
@@ -172,6 +175,21 @@ export const AnalystDialogue: React.FC<AnalystDialogueProps> = ({
   const effectiveLegal = useMemo(() => {
     if (!project.analysis) return null;
     return getEffectiveLegalCompliance(project, project.analysis, language);
+  }, [project, language]);
+
+  const effectiveUidfMeta = useMemo(() => {
+    if (!project.analysis || !derivedMetrics) return null;
+    return getEffectiveUidfMeta(project, project.analysis, derivedMetrics, language);
+  }, [project, derivedMetrics, language]);
+
+  const effectiveScenarios = useMemo(() => {
+    if (!project.analysis || !derivedMetrics) return [];
+    return getEffectiveScenarios(project.analysis, derivedMetrics, displaySymbol, language);
+  }, [project.analysis, derivedMetrics, displaySymbol, language]);
+
+  const effectiveContradictions = useMemo(() => {
+    if (!project.analysis) return [];
+    return getEffectiveContradictionsAndGaps(project, project.analysis, language);
   }, [project, language]);
 
   const reportTabUrl = `/?view=report&projectId=${encodeURIComponent(project.id)}`;
@@ -669,6 +687,19 @@ export const AnalystDialogue: React.FC<AnalystDialogueProps> = ({
                     ? 'CONDITIONAL GO'
                     : 'GO'}
                 </span>
+                {effectiveUidfMeta && (
+                  <span
+                    className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${
+                      effectiveUidfMeta.dataReliabilityLevel === 'HIGH'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : effectiveUidfMeta.dataReliabilityLevel === 'LOW'
+                        ? 'bg-rose-50 border-rose-200 text-rose-800'
+                        : 'bg-[#FFFFFF] border-[#D8C7A5] text-[#5C6066]'
+                    }`}
+                  >
+                    {t.report.uidfReliabilityLevels[effectiveUidfMeta.dataReliabilityLevel]}
+                  </span>
+                )}
                 {(
                   [
                     { id: 'numbers', label: t.dialogue.contourTabNumbers },
@@ -781,6 +812,23 @@ export const AnalystDialogue: React.FC<AnalystDialogueProps> = ({
                 <p className="text-xs text-[#3A3D42] leading-snug bg-[#FFFFFF] border border-[#E5E0D5] rounded-lg px-3 py-2">
                   {project.analysis.executiveSummary}
                 </p>
+
+                {effectiveScenarios.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {effectiveScenarios.map((sc) => (
+                      <div
+                        key={`${sc.label}_${sc.title}`}
+                        className="rounded-lg bg-[#FFFFFF] border border-[#E5E0D5] px-3 py-2 space-y-0.5 text-xs leading-snug"
+                      >
+                        <div className="text-[11px] font-semibold text-[#9A6E2E]">{sc.title}</div>
+                        <div className="font-mono-tabular font-semibold text-[#1E2022]">
+                          {sc.monthlyRevenueEstimate} · {sc.paybackEstimate}
+                        </div>
+                        <div className="text-[11px] text-[#5C6066]">{sc.keyConditions}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -836,7 +884,9 @@ export const AnalystDialogue: React.FC<AnalystDialogueProps> = ({
                         </span>
                         <span
                           className={`text-[11px] font-semibold ${
-                            risk.severity === 'high'
+                            risk.severity === 'critical'
+                              ? 'text-rose-900 font-bold'
+                              : risk.severity === 'high'
                               ? 'text-rose-700'
                               : risk.severity === 'medium'
                               ? 'text-amber-700'
@@ -848,9 +898,28 @@ export const AnalystDialogue: React.FC<AnalystDialogueProps> = ({
                       </div>
                       <div className="font-semibold text-[#1E2022]">{risk.title}</div>
                       <div className="text-[#5C6066]">{risk.description}</div>
+                      {risk.basis && (
+                        <div className="text-[11px] text-[#5C6066]">
+                          <span className="font-semibold text-[#1E2022]">{t.report.basisPrefix}</span>{' '}
+                          {risk.basis}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
+
+                {effectiveContradictions.length > 0 && (
+                  <div className="rounded-lg bg-[#FFFFFF] border border-[#D8C7A5] p-3 space-y-1 text-xs leading-snug">
+                    <div className="font-semibold text-[#1E2022]">
+                      {t.report.contradictionsGapsTitle}
+                    </div>
+                    <ul className="list-disc pl-4 text-[#3A3D42] space-y-0.5">
+                      {effectiveContradictions.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             )}
 
@@ -909,6 +978,35 @@ export const AnalystDialogue: React.FC<AnalystDialogueProps> = ({
                     </ol>
                   </div>
                 )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {effectiveRecommendations.hiddenOpportunitiesAndAlternatives &&
+                    effectiveRecommendations.hiddenOpportunitiesAndAlternatives.length > 0 && (
+                      <div className="rounded-lg bg-[#FFFFFF] border border-[#D8C7A5] p-3 space-y-1.5">
+                        <div className="text-xs font-semibold text-[#9A6E2E] leading-snug">
+                          {t.report.recOpportunitiesTitle}
+                        </div>
+                        <ul className="space-y-1 text-xs text-[#3A3D42] leading-snug list-disc pl-4">
+                          {effectiveRecommendations.hiddenOpportunitiesAndAlternatives.map((item, i) => (
+                            <li key={i}>{item}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  {effectiveRecommendations.dataClarificationFocus &&
+                    effectiveRecommendations.dataClarificationFocus.length > 0 && (
+                      <div className="rounded-lg bg-[#FFFFFF] border border-[#E5E0D5] p-3 space-y-1.5">
+                        <div className="text-xs font-semibold text-[#1E2022] leading-snug">
+                          {t.report.recClarificationTitle}
+                        </div>
+                        <ul className="space-y-1 text-xs text-[#3A3D42] leading-snug list-disc pl-4">
+                          {effectiveRecommendations.dataClarificationFocus.map((item, i) => (
+                            <li key={i}>{item}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                </div>
               </div>
             )}
           </div>

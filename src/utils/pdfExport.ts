@@ -13,11 +13,15 @@ import { getTranslations } from '../i18n/translations';
 import {
   formatCompactMoney,
   formatMoney,
+  getEffectiveAdaptiveKpis,
   getEffectiveCommitteeAudit,
   getEffectiveCommitteeVerdict,
+  getEffectiveContradictionsAndGaps,
   getEffectiveIndependentValuation,
   getEffectiveLegalCompliance,
   getEffectiveRecommendations,
+  getEffectiveScenarios,
+  getEffectiveUidfMeta,
   getRegionDisplayLabel,
 } from './financialModel';
 
@@ -209,8 +213,11 @@ function getSeverityColors(severity: RiskSeverity): {
   r: number;
   g: number;
   b: number;
-  labelKey: 'high' | 'medium' | 'low';
+  labelKey: 'critical' | 'high' | 'medium' | 'low';
 } {
+  if (severity === 'critical') {
+    return { r: 136, g: 19, b: 55, labelKey: 'critical' };
+  }
   if (severity === 'high') {
     return { r: 190, g: 18, b: 60, labelKey: 'high' };
   }
@@ -626,9 +633,23 @@ export async function buildBinaryReportPdfBytes(
   y += headerH + 5;
 
   // ---------------------------------------------------------------------------
-  // 1B. ВЕРДИКТ ЖЁСТКОГО ИНВЕСТ-КОМИТЕТА (ЖЁЛТАЯ/ЦВЕТНАЯ РАМКА С ЗАПАСОМ ОТСТУПОВ)
+  // 1B. ВЕРДИКТ И ИТОГОВАЯ ОЦЕНКА UIDF (НАДЁЖНОСТЬ ДАННЫХ, САМОПРОВЕРКА, РОЛИ)
   // ---------------------------------------------------------------------------
   const committeeVerdict = getEffectiveCommitteeVerdict(analysis, metrics, language);
+  const uidfMeta = getEffectiveUidfMeta(project, analysis, metrics, language);
+  const adaptiveKpis = getEffectiveAdaptiveKpis(
+    project,
+    analysis,
+    metrics,
+    displaySymbol,
+    language
+  );
+  const scenarios = getEffectiveScenarios(analysis, metrics, displaySymbol, language);
+  const contradictionsAndGaps = getEffectiveContradictionsAndGaps(
+    project,
+    analysis,
+    language
+  );
   const independentValuation = getEffectiveIndependentValuation(
     analysis,
     metrics,
@@ -658,29 +679,79 @@ export async function buildBinaryReportPdfBytes(
       ? [159, 18, 57]
       : [146, 64, 14];
 
-  drawCardWithSegments(
-    [
-      {
-        lines: wrapLines(`${t.report.verdictTitle}: ${verdictLabel}`, boxInnerW, 8.2, true),
-        size: 8.2,
-        bold: true,
-        color: verdictAccent,
-        lineHeight: 3.9,
-      },
-      {
-        lines: wrapLines(String(committeeVerdict.reason || '—'), boxInnerW, 8, false),
-        size: 8,
-        bold: false,
-        color: [30, 32, 34],
-        lineHeight: 3.7,
-        spaceBefore: 1,
-      },
-    ],
-    verdictBg,
-    verdictBorder,
-    1.8,
-    4.5
-  );
+  const verdictSegments: StyledSegment[] = [
+    {
+      lines: wrapLines(`${t.report.verdictTitle}: ${verdictLabel}`, boxInnerW, 8.2, true),
+      size: 8.2,
+      bold: true,
+      color: verdictAccent,
+      lineHeight: 3.9,
+    },
+    {
+      lines: wrapLines(String(committeeVerdict.reason || '—'), boxInnerW, 8, false),
+      size: 8,
+      bold: false,
+      color: [30, 32, 34],
+      lineHeight: 3.7,
+      spaceBefore: 1,
+    },
+    {
+      lines: wrapLines(
+        `${t.report.uidfReliabilityTitle}: ${t.report.uidfReliabilityLevels[uidfMeta.dataReliabilityLevel]} — ${uidfMeta.dataReliabilitySummary}`,
+        boxInnerW,
+        7.5,
+        false
+      ),
+      size: 7.5,
+      bold: false,
+      color: [58, 61, 66],
+      lineHeight: 3.4,
+      dividerBefore: true,
+    },
+    {
+      lines: wrapLines(
+        `${t.report.uidfProjectVsDataLabel}: ${uidfMeta.projectVsDataSeparation}`,
+        boxInnerW,
+        7.5,
+        false
+      ),
+      size: 7.5,
+      bold: false,
+      color: [58, 61, 66],
+      lineHeight: 3.4,
+      spaceBefore: 0.6,
+    },
+    {
+      lines: wrapLines(
+        `${t.report.uidfInternalAuditLabel}: ${uidfMeta.internalAuditSummary}`,
+        boxInnerW,
+        7.5,
+        false
+      ),
+      size: 7.5,
+      bold: false,
+      color: [58, 61, 66],
+      lineHeight: 3.4,
+      spaceBefore: 0.6,
+    },
+  ];
+  if (uidfMeta.activatedExpertRoles.length > 0) {
+    verdictSegments.push({
+      lines: wrapLines(
+        `${t.report.uidfRolesLabel}: ${uidfMeta.activatedExpertRoles.join(' · ')}`,
+        boxInnerW,
+        7.3,
+        false
+      ),
+      size: 7.3,
+      bold: false,
+      color: [92, 96, 102],
+      lineHeight: 3.3,
+      spaceBefore: 0.6,
+    });
+  }
+
+  drawCardWithSegments(verdictSegments, verdictBg, verdictBorder, 1.8, 4.5);
 
   // ---------------------------------------------------------------------------
   // 2. 6 KPI КАРТОЧЕК (2 РЯДА ПО 3, АВТОПЕРЕНОС И ЕДИНАЯ ВЫСОТА РЯДА)
@@ -1274,6 +1345,95 @@ export async function buildBinaryReportPdfBytes(
     );
   }
 
+  // Сценарии развития и адаптивные KPI в Контуре 1
+  if (scenarios.length > 0) {
+    y += 1.5;
+    const scHeadLines = wrapLines(t.report.scenariosTitle, contentW, 9.5, true);
+    ensureSpace(14 + scHeadLines.length * 4.2);
+    setBold(9.5, [30, 32, 34]);
+    y = drawWrappedTextAt(scHeadLines, margin, y + 3.5, 4.2) + 1.8;
+
+    for (const sc of scenarios) {
+      const scSegs: StyledSegment[] = [
+        {
+          lines: wrapLines(
+            `${sc.title} · ${t.report.scenarioRevenueLabel}: ${sc.monthlyRevenueEstimate} · ${t.report.scenarioPaybackLabel}: ${sc.paybackEstimate}`,
+            boxInnerW,
+            8,
+            true
+          ),
+          size: 8,
+          bold: true,
+          color: [154, 110, 46],
+          lineHeight: 3.7,
+        },
+        {
+          lines: wrapLines(
+            `${t.report.scenarioConditionsLabel}: ${sc.keyConditions}`,
+            boxInnerW,
+            7.7,
+            false
+          ),
+          size: 7.7,
+          bold: false,
+          color: [30, 32, 34],
+          lineHeight: 3.5,
+          spaceBefore: 0.5,
+        },
+      ];
+      if (sc.basis) {
+        scSegs.push({
+          lines: wrapLines(`${t.report.basisPrefix} ${sc.basis}`, boxInnerW, 7.3, false),
+          size: 7.3,
+          bold: false,
+          color: [92, 96, 102],
+          lineHeight: 3.3,
+          spaceBefore: 0.4,
+        });
+      }
+      drawCardWithSegments(scSegs, [255, 255, 255], [216, 199, 165], 1.5, 2);
+    }
+  }
+
+  if (adaptiveKpis.length > 0) {
+    y += 1.5;
+    const kpiHeadLines = wrapLines(t.report.adaptiveKpisTitle, contentW, 9.5, true);
+    ensureSpace(14 + kpiHeadLines.length * 4.2);
+    setBold(9.5, [30, 32, 34]);
+    y = drawWrappedTextAt(kpiHeadLines, margin, y + 3.5, 4.2) + 1.8;
+
+    for (const kpi of adaptiveKpis) {
+      const kpiSegs: StyledSegment[] = [
+        {
+          lines: wrapLines(`${kpi.name}: ${kpi.targetValue}`, boxInnerW, 7.9, true),
+          size: 7.9,
+          bold: true,
+          color: [30, 32, 34],
+          lineHeight: 3.6,
+        },
+        {
+          lines: wrapLines(kpi.formulaOrLogic, boxInnerW, 7.6, false),
+          size: 7.6,
+          bold: false,
+          color: [58, 61, 66],
+          lineHeight: 3.4,
+          spaceBefore: 0.5,
+        },
+      ];
+      if (kpi.basis) {
+        kpiSegs.push({
+          lines: wrapLines(`${t.report.basisPrefix} ${kpi.basis}`, boxInnerW, 7.2, false),
+          size: 7.2,
+          bold: false,
+          color: [92, 96, 102],
+          lineHeight: 3.2,
+          spaceBefore: 0.4,
+        });
+      }
+      drawCardWithSegments(kpiSegs, [250, 248, 243], [229, 224, 213], 1.5, 1.8);
+    }
+  }
+
   y += 3;
 
   // ---------------------------------------------------------------------------
@@ -1393,6 +1553,9 @@ export async function buildBinaryReportPdfBytes(
     );
     const rTitleLines = wrapLines(risk.title, boxInnerW, 8.5, true);
     const rDescLines = wrapLines(risk.description, boxInnerW, 7.8);
+    const rBasisLines = risk.basis
+      ? wrapLines(`${t.report.basisPrefix} ${risk.basis}`, boxInnerW, 7.3)
+      : [];
     const mitText = `${t.report.pdfMitigationShort}: ${risk.mitigation}`;
     const rMitLines = wrapLines(mitText, boxInnerW, 7.8);
 
@@ -1403,6 +1566,7 @@ export async function buildBinaryReportPdfBytes(
       rTitleLines.length * 3.8 +
       0.8 +
       rDescLines.length * 3.5 +
+      (rBasisLines.length > 0 ? 0.6 + rBasisLines.length * 3.3 : 0) +
       3 +
       rMitLines.length * 3.5;
 
@@ -1428,6 +1592,12 @@ export async function buildBinaryReportPdfBytes(
       setRegular(7.8, [71, 85, 105]);
       ry = drawWrappedTextAt(rDescLines, margin + boxPadX, ry, 3.5);
 
+      if (rBasisLines.length > 0) {
+        ry += 0.4;
+        setRegular(7.3, [92, 96, 102]);
+        ry = drawWrappedTextAt(rBasisLines, margin + boxPadX, ry, 3.3);
+      }
+
       ry += 0.6;
       pdf.setDrawColor(229, 224, 213);
       pdf.line(margin + boxPadX, ry, pageW - margin - boxPadX, ry);
@@ -1438,45 +1608,50 @@ export async function buildBinaryReportPdfBytes(
 
       y += riskCardH + 3;
     } else {
-      drawCardWithSegments(
-        [
-          {
-            lines: wrapLines(`${risk.dimensionLabel} · ${sevLabel}`, boxInnerW, 7.4, true),
-            size: 7.4,
-            bold: true,
-            color: [sev.r, sev.g, sev.b],
-            lineHeight: 3.4,
-          },
-          {
-            lines: rTitleLines,
-            size: 8.5,
-            bold: true,
-            color: [15, 23, 42],
-            lineHeight: 3.8,
-            spaceBefore: 0.6,
-          },
-          {
-            lines: rDescLines,
-            size: 7.8,
-            bold: false,
-            color: [71, 85, 105],
-            lineHeight: 3.5,
-            spaceBefore: 0.4,
-          },
-          {
-            lines: rMitLines,
-            size: 7.8,
-            bold: false,
-            color: [51, 65, 85],
-            lineHeight: 3.5,
-            dividerBefore: true,
-          },
-        ],
-        [250, 248, 243],
-        [229, 224, 213],
-        1.8,
-        3
-      );
+      const longSegs: StyledSegment[] = [
+        {
+          lines: wrapLines(`${risk.dimensionLabel} · ${sevLabel}`, boxInnerW, 7.4, true),
+          size: 7.4,
+          bold: true,
+          color: [sev.r, sev.g, sev.b],
+          lineHeight: 3.4,
+        },
+        {
+          lines: rTitleLines,
+          size: 8.5,
+          bold: true,
+          color: [15, 23, 42],
+          lineHeight: 3.8,
+          spaceBefore: 0.6,
+        },
+        {
+          lines: rDescLines,
+          size: 7.8,
+          bold: false,
+          color: [71, 85, 105],
+          lineHeight: 3.5,
+          spaceBefore: 0.4,
+        },
+      ];
+      if (rBasisLines.length > 0) {
+        longSegs.push({
+          lines: rBasisLines,
+          size: 7.3,
+          bold: false,
+          color: [92, 96, 102],
+          lineHeight: 3.3,
+          spaceBefore: 0.4,
+        });
+      }
+      longSegs.push({
+        lines: rMitLines,
+        size: 7.8,
+        bold: false,
+        color: [51, 65, 85],
+        lineHeight: 3.5,
+        dividerBefore: true,
+      });
+      drawCardWithSegments(longSegs, [250, 248, 243], [229, 224, 213], 1.8, 3);
     }
   }
 
@@ -1503,6 +1678,7 @@ export async function buildBinaryReportPdfBytes(
     y += 3;
   };
 
+  renderBulletSection(t.report.contradictionsGapsTitle, contradictionsAndGaps, false);
   renderBulletSection(t.report.legalStopFactors, legalCompliance.legalStopFactors, false);
   renderBulletSection(t.report.redFlagsTitle, committeeAudit.unverifiedRedFlags, false);
   renderBulletSection(t.report.hardQuestionsTitle, committeeAudit.founderHardQuestions, true);
@@ -1552,6 +1728,16 @@ export async function buildBinaryReportPdfBytes(
   renderBulletSection(
     t.report.recGrowthTitle,
     recommendations.growthPlanAndMetrics,
+    false
+  );
+  renderBulletSection(
+    t.report.recOpportunitiesTitle,
+    recommendations.hiddenOpportunitiesAndAlternatives || [],
+    false
+  );
+  renderBulletSection(
+    t.report.recClarificationTitle,
+    recommendations.dataClarificationFocus || [],
     false
   );
 
