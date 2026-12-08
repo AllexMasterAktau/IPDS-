@@ -99,6 +99,36 @@ export const TRANSLATIONS = {
       bottomTitle: 'Готовы оценить новый инвестиционный проект или бизнес-идею?',
       bottomDesc:
         'Укажите контактные данные, регион и прикрепите локальные файлы — система подготовит паспорт и запустит трёхконтурный разбор.',
+      quickStart: {
+        ariaLabel: 'Быстрый старт и правила загрузки',
+        title: 'Быстрый старт: как запустить анализ (тестовый режим)',
+        badge: 'Тестовый режим · До 10 файлов · До 20 МБ каждый',
+        step1Title: 'Создайте карточку проекта.',
+        step1BeforeBtn: 'Нажмите ',
+        step1Btn: '«+ Создать проект»',
+        step1AfterBtn:
+          ' в правом верхнем углу или внизу страницы, укажите базовые параметры проекта и регион реализации.',
+        step2Title: 'Прикрепите документы.',
+        step2BeforeFiles:
+          'Загрузите ключевые материалы по проекту (бизнес-план, финансовую модель, презентацию, описание) — до ',
+        step2FilesCount: '10 файлов',
+        step2Between: ' за один раз, объёмом до ',
+        step2FileSize: '20 МБ',
+        step2AfterSize:
+          ' каждый. Терминал работает в лёгком тестовом режиме, поэтому для быстрой и точной обработки рекомендуем загружать только основные документы без дублей.',
+        step3Title: 'Запустите разбор и проверьте результат.',
+        step3BeforeCreate: 'Нажмите ',
+        step3CreateBtn: '«Создать проект»',
+        step3BetweenCreateAndDialogue:
+          ' — система проанализирует данные, сформирует расчёты, карту рисков и рекомендации, после чего вы сможете уточнить детали в ',
+        step3DialogueBtn: '«Диалоге с Аналитиком»',
+        step3BetweenDialogueAndPdf: ' и скачать готовый отчёт в ',
+        step3Pdf: 'PDF',
+        step3AfterPdf: '.',
+        privacyTitle: 'Конфиденциальность и Local-First безопасность:',
+        privacyBody:
+          'для облегчения нагрузки на систему и защиты данных все файлы остаются только на ПК пользователя, не передаются третьим лицам и не уходят в общий доступ. Документы считываются локально в браузере с соблюдением конфиденциальности передачи и обработки данных.',
+      },
     },
     projects: {
       emptyTitle: 'У вас пока нет сохранённых проектов',
@@ -646,6 +676,36 @@ export const TRANSLATIONS = {
       bottomTitle: 'Ready to evaluate a new investment project or business idea?',
       bottomDesc:
         'Enter your contact details, target region, and attach local files — the terminal will build the project passport and run a three-contour analysis.',
+      quickStart: {
+        ariaLabel: 'Quick start and upload rules',
+        title: 'Quick Start: How to Run an Analysis (Test Mode)',
+        badge: 'Test Mode · Up to 10 files · Up to 20 MB each',
+        step1Title: 'Create a project card.',
+        step1BeforeBtn: 'Click ',
+        step1Btn: '"+ Create Project"',
+        step1AfterBtn:
+          ' in the top-right corner or at the bottom of the page, and enter the core project parameters and target region.',
+        step2Title: 'Attach your documents.',
+        step2BeforeFiles:
+          'Upload key project materials (business plan, financial model, pitch deck, description) — up to ',
+        step2FilesCount: '10 files',
+        step2Between: ' at once, up to ',
+        step2FileSize: '20 MB',
+        step2AfterSize:
+          ' each. The terminal operates in lightweight test mode, so for fast and accurate processing we recommend uploading only primary documents without duplicates.',
+        step3Title: 'Launch analysis and review the result.',
+        step3BeforeCreate: 'Click ',
+        step3CreateBtn: '"Create Project"',
+        step3BetweenCreateAndDialogue:
+          ' — the system will analyze the data and generate financial calculations, a risk map, and recommendations, after which you can refine details in ',
+        step3DialogueBtn: '"Analyst Dialogue"',
+        step3BetweenDialogueAndPdf: ' and download the finished report in ',
+        step3Pdf: 'PDF',
+        step3AfterPdf: '.',
+        privacyTitle: 'Privacy & Local-First Security:',
+        privacyBody:
+          'to reduce system load and protect your data, all files remain strictly on your PC, are never shared with third parties, and never become public. Documents are parsed locally in your browser with full transmission and processing confidentiality.',
+      },
     },
     projects: {
       emptyTitle: 'No saved projects yet',

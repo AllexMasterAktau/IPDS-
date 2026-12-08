@@ -112,6 +112,73 @@ export const WelcomeHero: React.FC<WelcomeHeroProps> = ({
         ))}
       </section>
 
+      {/* Быстрый старт: как запустить анализ (тестовый режим) */}
+      <section
+        aria-label={t.welcome.quickStart.ariaLabel}
+        className="rounded-xl border border-[#E5E0D5] bg-[#FAF8F3] p-5 sm:p-6 shadow-[0_2px_10px_rgba(22,24,26,0.03)]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <h2 className="text-base sm:text-lg font-semibold text-[#1E2022] leading-snug">
+            {t.welcome.quickStart.title}
+          </h2>
+          <span className="inline-flex items-center rounded-lg border border-[#E5E0D5] bg-[#EFECE4] px-3 py-1 text-xs font-medium text-[#5C4620]">
+            {t.welcome.quickStart.badge}
+          </span>
+        </div>
+
+        <ol className="space-y-2.5 text-sm text-[#5C6066] list-decimal pl-5 leading-snug">
+          <li>
+            <span className="font-semibold text-[#1E2022]">
+              {t.welcome.quickStart.step1Title}
+            </span>{' '}
+            {t.welcome.quickStart.step1BeforeBtn}
+            <span className="font-medium text-[#1E2022]">
+              {t.welcome.quickStart.step1Btn}
+            </span>
+            {t.welcome.quickStart.step1AfterBtn}
+          </li>
+          <li>
+            <span className="font-semibold text-[#1E2022]">
+              {t.welcome.quickStart.step2Title}
+            </span>{' '}
+            {t.welcome.quickStart.step2BeforeFiles}
+            <span className="font-semibold text-[#1E2022]">
+              {t.welcome.quickStart.step2FilesCount}
+            </span>
+            {t.welcome.quickStart.step2Between}
+            <span className="font-semibold text-[#1E2022]">
+              {t.welcome.quickStart.step2FileSize}
+            </span>
+            {t.welcome.quickStart.step2AfterSize}
+          </li>
+          <li>
+            <span className="font-semibold text-[#1E2022]">
+              {t.welcome.quickStart.step3Title}
+            </span>{' '}
+            {t.welcome.quickStart.step3BeforeCreate}
+            <span className="font-medium text-[#1E2022]">
+              {t.welcome.quickStart.step3CreateBtn}
+            </span>
+            {t.welcome.quickStart.step3BetweenCreateAndDialogue}
+            <span className="font-medium text-[#1E2022]">
+              {t.welcome.quickStart.step3DialogueBtn}
+            </span>
+            {t.welcome.quickStart.step3BetweenDialogueAndPdf}
+            <span className="font-medium text-[#1E2022]">
+              {t.welcome.quickStart.step3Pdf}
+            </span>
+            {t.welcome.quickStart.step3AfterPdf}
+          </li>
+        </ol>
+
+        <div className="mt-4 rounded-lg border border-[#E5E0D5] bg-[#FFFFFF] px-4 py-3 text-xs sm:text-sm text-[#5C6066] leading-snug">
+          <span className="font-semibold text-[#1E2022]">
+            {t.welcome.quickStart.privacyTitle}
+          </span>{' '}
+          {t.welcome.quickStart.privacyBody}
+        </div>
+      </section>
+
       {/* Быстрый сценарий работы */}
       <section className="rounded-xl bg-[#FAF8F3] border border-[#E5E0D5] shadow-[0_2px_10px_rgba(22,24,26,0.03)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
