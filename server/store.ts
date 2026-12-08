@@ -6,7 +6,7 @@ import type { AdminUserSummary, ProjectRecord, PublicProjectPreview } from '../s
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STORE_FILE = path.join(DATA_DIR, 'ipds-store.json');
 const FALLBACK_ADMIN_EMAIL = 'allmasters13@gmail.com';
-// SHA-256 хэш ключа разработчика (4195) при отсутствии ADMIN_KEY / VITE_ADMIN_KEY
+// SHA-256 хэш ключа доступа разработчика (4195) при отсутствии ADMIN_KEY / VITE_ADMIN_KEY
 const FALLBACK_ADMIN_KEY_SHA256 =
   'a2730bca63eff58682d6bfca28d39fa7862c99e0340413cba489ce86d989a4d1';
 
@@ -33,6 +33,7 @@ export interface OtpChallengeRecord {
 export interface SessionRecord {
   token: string;
   email: string;
+  isAdmin: boolean;
   createdAt: string;
 }
 
@@ -108,13 +109,58 @@ function writeStore(store: StoreShape): void {
   fs.writeFileSync(STORE_FILE, JSON.stringify(store, null, 2), 'utf-8');
 }
 
+/**
+ * Создаёт стандартную изолированную пользовательскую сессию для любого валидного E-mail,
+ * КРОМЕ E-mail разработчика (для разработчика обязательна проверка ключа через verifyAccessForEmail).
+ */
+export function ensureUserSession(email: string): {
+  user: UserAccountRecord;
+  sessionToken: string;
+} {
+  const normalized = normalizeEmail(email);
+  if (!normalized || !normalized.includes('@')) {
+    throw new Error('Укажите корректный адрес электронной почты.');
+  }
+  if (isAdminEmail(normalized)) {
+    throw new Error('Для входа разработчика требуется проверка ключа доступа.');
+  }
+
+  const store = readStore();
+  let user = store.users[normalized];
+  const now = new Date().toISOString();
+
+  if (!user) {
+    user = {
+      email: normalized,
+      accessKeyHash: '',
+      accessKeyHint: '',
+      createdAt: now,
+      lastLoginAt: now,
+    };
+    store.users[normalized] = user;
+  } else {
+    user.lastLoginAt = now;
+  }
+
+  const token = `sess_${crypto.randomBytes(24).toString('hex')}`;
+  store.sessions[token] = {
+    token,
+    email: normalized,
+    isAdmin: false,
+    createdAt: now,
+  };
+
+  writeStore(store);
+  return { user, sessionToken: token };
+}
+
 export function ensureDeveloperSession(email: string): {
   user: UserAccountRecord;
   sessionToken: string;
 } {
   const normalized = normalizeEmail(email);
   if (!isAdminEmail(normalized)) {
-    throw new Error('Доступ разрешён только разработчику.');
+    throw new Error('Доступ разработчика разрешён только для подтверждённого E-mail.');
   }
 
   const store = readStore();
@@ -138,6 +184,7 @@ export function ensureDeveloperSession(email: string): {
   store.sessions[token] = {
     token,
     email: normalized,
+    isAdmin: true,
     createdAt: now,
   };
 
@@ -145,13 +192,9 @@ export function ensureDeveloperSession(email: string): {
   return { user, sessionToken: token };
 }
 
-export function createOtpForEmail(_email: string): never {
-  throw new Error('Вход по одноразовому коду отключён. Доступ разрешён только разработчику.');
-}
-
 export function verifyAccessForEmail(
   email: string,
-  credential: string
+  credential?: string
 ): {
   valid: boolean;
   reason?: string;
@@ -161,27 +204,47 @@ export function verifyAccessForEmail(
   projects?: ProjectRecord[];
 } {
   const normalized = normalizeEmail(email);
-  const cleanCred = credential.trim();
-
-  if (!isAdminEmail(normalized) || !verifyDeveloperKey(cleanCred)) {
+  if (!normalized || !normalized.includes('@')) {
     return {
       valid: false,
-      reason: 'Неверный E-mail или ключ доступа. Доступ разрешён только разработчику.',
+      reason: 'Укажите корректный адрес электронной почты.',
     };
   }
 
-  const { user, sessionToken } = ensureDeveloperSession(normalized);
+  if (isAdminEmail(normalized)) {
+    const cleanCred = (credential || '').trim();
+    if (!cleanCred || !verifyDeveloperKey(cleanCred)) {
+      return {
+        valid: false,
+        reason: 'Неверный ключ доступа разработчика.',
+      };
+    }
+    const { user, sessionToken } = ensureDeveloperSession(normalized);
+    const store = readStore();
+    const projects = Object.values(store.projects).sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
+    return {
+      valid: true,
+      sessionToken,
+      accessKeyHint: user.accessKeyHint,
+      isAdmin: true,
+      projects,
+    };
+  }
+
+  const { user, sessionToken } = ensureUserSession(normalized);
   const store = readStore();
-  const projects = Object.values(store.projects).sort(
-    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-  );
+  const userProjects = Object.values(store.projects)
+    .filter((p) => normalizeEmail(p.email) === normalized)
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 
   return {
     valid: true,
     sessionToken,
     accessKeyHint: user.accessKeyHint,
-    isAdmin: true,
-    projects,
+    isAdmin: false,
+    projects: userProjects,
   };
 }
 
@@ -194,17 +257,28 @@ export function getUserBySessionToken(token: string | undefined): {
   if (!token || !token.startsWith('sess_')) return null;
   const store = readStore();
   const sess = store.sessions[token];
-  if (!sess || !isAdminEmail(sess.email)) return null;
+  if (!sess) return null;
 
-  const user = store.users[sess.email];
-  const projects = Object.values(store.projects).sort(
+  const normalized = normalizeEmail(sess.email);
+  const isVerifiedAdmin = Boolean(sess.isAdmin && isAdminEmail(normalized));
+
+  // Запрещаем неавторизованную admin-почту без флага isAdmin
+  if (isAdminEmail(normalized) && !isVerifiedAdmin) {
+    return null;
+  }
+
+  const user = store.users[normalized];
+  const allProjects = Object.values(store.projects).sort(
     (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
   );
+  const projects = isVerifiedAdmin
+    ? allProjects
+    : allProjects.filter((p) => normalizeEmail(p.email) === normalized);
 
   return {
-    email: sess.email,
+    email: normalized,
     accessKeyHint: user?.accessKeyHint,
-    isAdmin: true,
+    isAdmin: isVerifiedAdmin,
     projects,
   };
 }
@@ -239,11 +313,11 @@ export function getProjectById(id: string): ProjectRecord | null {
   return store.projects[id] ?? null;
 }
 
-export function deleteProjectById(id: string, requesterEmail: string): boolean {
+export function deleteProjectById(id: string, requesterEmail: string, isAdmin = false): boolean {
   const store = readStore();
   const existing = store.projects[id];
   if (!existing) return false;
-  if (!isAdminEmail(requesterEmail) && normalizeEmail(existing.email) !== normalizeEmail(requesterEmail)) {
+  if (!isAdmin && normalizeEmail(existing.email) !== normalizeEmail(requesterEmail)) {
     return false;
   }
   delete store.projects[id];

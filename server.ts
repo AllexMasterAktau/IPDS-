@@ -64,16 +64,32 @@ function extractBearerToken(req: express.Request): string | undefined {
   return auth.slice(7).trim();
 }
 
+function requireAuthenticatedSession(
+  req: express.Request,
+  res: express.Response
+): ReturnType<typeof getUserBySessionToken> | null {
+  const token = extractBearerToken(req);
+  const sessionData = getUserBySessionToken(token);
+  if (!sessionData) {
+    res.status(401).json({
+      ok: false,
+      error: 'Требуется вход по E-mail.',
+    });
+    return null;
+  }
+  return sessionData;
+}
+
 function requireDeveloperSession(
   req: express.Request,
   res: express.Response
 ): ReturnType<typeof getUserBySessionToken> | null {
   const token = extractBearerToken(req);
   const sessionData = getUserBySessionToken(token);
-  if (!sessionData || !isAdminEmail(sessionData.email)) {
-    res.status(401).json({
+  if (!sessionData || !sessionData.isAdmin || !isAdminEmail(sessionData.email)) {
+    res.status(403).json({
       ok: false,
-      error: 'Требуется авторизация разработчика (allmasters13@gmail.com).',
+      error: 'Доступ разрешён только разработчику.',
     });
     return null;
   }
@@ -331,11 +347,11 @@ async function startServer() {
   });
 
   // --------------------------------------------------------------------------
-  // API: Строгий вход только для разработчика (E-mail + ключ доступа)
+  // API: Вход по E-mail (пользователи) и защищённый вход разработчика (ключ)
   // --------------------------------------------------------------------------
   app.post('/api/auth/request-code', (_req, res) => {
     return res.status(403).json({
-      error: 'Регистрация и вход по одноразовому коду отключены. Доступ разрешён только разработчику.',
+      error: 'Вход выполняется напрямую по E-mail (для разработчика — с ключом доступа).',
     });
   });
 
@@ -343,19 +359,28 @@ async function startServer() {
     try {
       const email = String(req.body?.email ?? '').trim();
       const credential = String(req.body?.credential ?? req.body?.key ?? '').trim();
-      if (!email || !credential) {
-        return res.status(400).json({ error: 'Укажите E-mail разработчика и ключ доступа.' });
+      if (!email || !email.includes('@')) {
+        return res.status(400).json({ error: 'Укажите корректный адрес электронной почты.' });
       }
+
+      if (isAdminEmail(email) && !credential) {
+        return res.status(401).json({
+          error: 'Для входа разработчика требуется ключ доступа.',
+          requiresDeveloperKey: true,
+        });
+      }
+
       const result = verifyAccessForEmail(email, credential);
       if (!result.valid || !result.sessionToken) {
         return res.status(401).json({ error: result.reason || 'Доступ не подтверждён.' });
       }
+
       return res.json({
         email: normalizeEmail(email),
         sessionToken: result.sessionToken,
         accessKeyHint: result.accessKeyHint,
         projects: result.projects ?? [],
-        isAdmin: true,
+        isAdmin: Boolean(result.isAdmin),
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Ошибка входа';
@@ -368,8 +393,15 @@ async function startServer() {
       const email = String(req.body?.email ?? '').trim();
       const credential = String(req.body?.credential ?? '').trim();
 
-      if (!email || !credential) {
-        return res.status(400).json({ error: 'Укажите E-mail разработчика и ключ доступа.' });
+      if (!email || !email.includes('@')) {
+        return res.status(400).json({ error: 'Укажите корректный адрес электронной почты.' });
+      }
+
+      if (isAdminEmail(email) && !credential) {
+        return res.status(401).json({
+          error: 'Для входа разработчика требуется ключ доступа.',
+          requiresDeveloperKey: true,
+        });
       }
 
       const result = verifyAccessForEmail(email, credential);
@@ -382,7 +414,7 @@ async function startServer() {
         sessionToken: result.sessionToken,
         accessKeyHint: result.accessKeyHint,
         projects: result.projects ?? [],
-        isAdmin: true,
+        isAdmin: Boolean(result.isAdmin),
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Ошибка проверки доступа';
@@ -393,7 +425,7 @@ async function startServer() {
   app.get('/api/auth/session', (req, res) => {
     const token = extractBearerToken(req);
     const sessionData = getUserBySessionToken(token);
-    if (!sessionData || !isAdminEmail(sessionData.email)) {
+    if (!sessionData) {
       return res.status(401).json({ error: 'Сессия не найдена или истекла.' });
     }
     return res.json(sessionData);
@@ -410,9 +442,6 @@ async function startServer() {
   // --------------------------------------------------------------------------
   app.post('/api/projects', async (req, res) => {
     try {
-      const sessionData = requireDeveloperSession(req, res);
-      if (!sessionData) return;
-
       const payload = req.body?.project as ProjectRecord | undefined;
       const gasWebhookUrl = resolveGasUrl(req.body?.gasWebhookUrl);
 
@@ -422,9 +451,69 @@ async function startServer() {
         });
       }
 
-      if (!isAdminEmail(payload.email)) {
+      const normalizedProjectEmail = normalizeEmail(payload.email);
+      if (!normalizedProjectEmail.includes('@')) {
+        return res.status(400).json({ error: 'Укажите корректный адрес электронной почты.' });
+      }
+
+      const token = extractBearerToken(req);
+      let sessionData = getUserBySessionToken(token);
+
+      if (isAdminEmail(normalizedProjectEmail)) {
+        if (!sessionData || !sessionData.isAdmin || !isAdminEmail(sessionData.email)) {
+          return res.status(403).json({
+            error: 'Для создания проекта под аккаунтом разработчика требуется авторизация с ключом доступа.',
+          });
+        }
+      } else if (!sessionData) {
+        const created = verifyAccessForEmail(normalizedProjectEmail);
+        if (!created.valid || !created.sessionToken) {
+          return res.status(401).json({ error: created.reason || 'Не удалось создать сессию.' });
+        }
+        sessionData = {
+          email: normalizedProjectEmail,
+          accessKeyHint: created.accessKeyHint,
+          isAdmin: false,
+          projects: created.projects ?? [],
+        };
+        const issuedToken = created.sessionToken;
+
+        const regionDisplay =
+          payload.region === 'Свой вариант' && payload.customRegion
+            ? payload.customRegion
+            : payload.region;
+
+        const leadSync = await postToGasWebhook(gasWebhookUrl, {
+          action: 'create_lead',
+          sheetName: 'IPDS — Заявки и контакты МСБ',
+          fullName: payload.fullName,
+          email: normalizedProjectEmail,
+          projectName: payload.projectName,
+          region: regionDisplay,
+          category: payload.category || '',
+          comment: payload.comment || '',
+          createdAt: payload.createdAt || new Date().toISOString(),
+          source: 'IPDS Терминал',
+        });
+
+        const saved = upsertProjectRecord({
+          ...payload,
+          email: normalizedProjectEmail,
+          leadSyncStatus: leadSync.status,
+          leadSyncMessage: leadSync.message,
+        });
+
+        return res.json({
+          project: saved,
+          sessionToken: issuedToken,
+          accessKeyHint: sessionData.accessKeyHint,
+          leadSync,
+        });
+      }
+
+      if (!sessionData.isAdmin && normalizeEmail(sessionData.email) !== normalizedProjectEmail) {
         return res.status(403).json({
-          error: 'Создание проектов разрешено только для аккаунта разработчика.',
+          error: 'Нет прав на создание проекта для другого E-mail.',
         });
       }
 
@@ -438,7 +527,7 @@ async function startServer() {
         action: 'create_lead',
         sheetName: 'IPDS — Заявки и контакты МСБ',
         fullName: payload.fullName,
-        email: ADMIN_EMAIL,
+        email: normalizedProjectEmail,
         projectName: payload.projectName,
         region: regionDisplay,
         category: payload.category || '',
@@ -449,14 +538,14 @@ async function startServer() {
 
       const saved = upsertProjectRecord({
         ...payload,
-        email: ADMIN_EMAIL,
+        email: normalizedProjectEmail,
         leadSyncStatus: leadSync.status,
         leadSyncMessage: leadSync.message,
       });
 
       return res.json({
         project: saved,
-        sessionToken: extractBearerToken(req),
+        sessionToken: token,
         accessKeyHint: sessionData.accessKeyHint,
         leadSync,
       });
@@ -466,31 +555,35 @@ async function startServer() {
     }
   });
 
-  app.get('/api/projects/preview', (req, res) => {
-    const sessionData = requireDeveloperSession(req, res);
-    if (!sessionData) return;
+  app.get('/api/projects/preview', (_req, res) => {
     const previews = getPublicProjectPreviews(5);
     return res.json({ previews });
   });
 
   app.get('/api/projects/:id', (req, res) => {
-    const sessionData = requireDeveloperSession(req, res);
+    const sessionData = requireAuthenticatedSession(req, res);
     if (!sessionData) return;
     const project = getProjectById(req.params.id);
     if (!project) {
       return res.status(404).json({ error: 'Проект не найден.' });
+    }
+    if (!sessionData.isAdmin && normalizeEmail(project.email) !== normalizeEmail(sessionData.email)) {
+      return res.status(403).json({ error: 'Нет доступа к этому проекту.' });
     }
     return res.json({ project });
   });
 
   app.patch('/api/projects/:id', (req, res) => {
     try {
-      const sessionData = requireDeveloperSession(req, res);
+      const sessionData = requireAuthenticatedSession(req, res);
       if (!sessionData) return;
 
       const existing = getProjectById(req.params.id);
       if (!existing) {
         return res.status(404).json({ error: 'Проект не найден.' });
+      }
+      if (!sessionData.isAdmin && normalizeEmail(existing.email) !== normalizeEmail(sessionData.email)) {
+        return res.status(403).json({ error: 'Нет доступа к изменению этого проекта.' });
       }
 
       const patch = req.body?.patch as Partial<ProjectRecord> | undefined;
@@ -508,9 +601,9 @@ async function startServer() {
   });
 
   app.delete('/api/projects/:id', (req, res) => {
-    const sessionData = requireDeveloperSession(req, res);
+    const sessionData = requireAuthenticatedSession(req, res);
     if (!sessionData) return;
-    const deleted = deleteProjectById(req.params.id, sessionData.email);
+    const deleted = deleteProjectById(req.params.id, sessionData.email, sessionData.isAdmin);
     if (!deleted) {
       return res.status(404).json({ error: 'Проект не найден или недоступен.' });
     }
@@ -519,7 +612,7 @@ async function startServer() {
 
   app.post('/api/leads/sync', async (req, res) => {
     try {
-      const sessionData = requireDeveloperSession(req, res);
+      const sessionData = requireAuthenticatedSession(req, res);
       if (!sessionData) return;
 
       const projectId = String(req.body?.projectId ?? '').trim();
@@ -529,6 +622,9 @@ async function startServer() {
 
       if (!lead) {
         return res.status(400).json({ error: 'Не переданы данные заявки.' });
+      }
+      if (!sessionData.isAdmin && normalizeEmail(lead.email) !== normalizeEmail(sessionData.email)) {
+        return res.status(403).json({ error: 'Нет доступа к заявке другого пользователя.' });
       }
 
       const regionDisplay =
@@ -683,7 +779,7 @@ async function startServer() {
         });
       }
 
-      const sessionData = requireDeveloperSession(req, res);
+      const sessionData = requireAuthenticatedSession(req, res);
       if (!sessionData) return;
 
       const existing = getProjectById(req.params.id);
@@ -692,6 +788,13 @@ async function startServer() {
 
       if (!targetProject) {
         return res.status(404).json({ ok: false, error: 'Проект не найден.' });
+      }
+
+      if (
+        !sessionData.isAdmin &&
+        normalizeEmail(targetProject.email) !== normalizeEmail(sessionData.email)
+      ) {
+        return res.status(403).json({ ok: false, error: 'Нет доступа к анализу этого проекта.' });
       }
 
       const mergedProject: ProjectRecord = clientSnapshot
@@ -745,7 +848,7 @@ async function startServer() {
         });
       }
 
-      const sessionData = requireDeveloperSession(req, res);
+      const sessionData = requireAuthenticatedSession(req, res);
       if (!sessionData) return;
 
       const existing = getProjectById(req.params.id);
@@ -754,6 +857,13 @@ async function startServer() {
 
       if (!targetProject) {
         return res.status(404).json({ ok: false, error: 'Проект не найден.' });
+      }
+
+      if (
+        !sessionData.isAdmin &&
+        normalizeEmail(targetProject.email) !== normalizeEmail(sessionData.email)
+      ) {
+        return res.status(403).json({ ok: false, error: 'Нет доступа к диалогу этого проекта.' });
       }
 
       const userMessage = String(req.body?.message ?? '').trim();

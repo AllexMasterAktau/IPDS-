@@ -21,6 +21,7 @@ interface CreateProjectModalProps {
   language: Language;
   isOpen: boolean;
   defaultEmail?: string;
+  isDeveloperAuthenticated?: boolean;
   gasWebhookUrl: string;
   onClose: () => void;
   onCreated: (
@@ -37,6 +38,7 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
   language,
   isOpen,
   defaultEmail = '',
+  isDeveloperAuthenticated = false,
   gasWebhookUrl,
   onClose,
   onCreated,
@@ -44,7 +46,7 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
   const t = getTranslations(language);
   const developerEmail = getAdminEmail();
   const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState(developerEmail);
+  const [email, setEmail] = useState(defaultEmail);
   const [projectName, setProjectName] = useState('');
   const [region, setRegion] = useState<RegionPreset>('Казахстан');
   const [customRegion, setCustomRegion] = useState('');
@@ -63,10 +65,10 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setEmail(developerEmail);
+      setEmail(defaultEmail || '');
       setError(null);
     }
-  }, [isOpen, developerEmail]);
+  }, [isOpen, defaultEmail]);
 
   const existingDuplicate = useMemo(() => {
     if (!isOpen || !projectName.trim()) return null;
@@ -122,11 +124,16 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
       setError(t.createModal.errRequired);
       return;
     }
-    if (email.trim().toLowerCase() !== developerEmail) {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setError(t.createModal.errEmail);
+      return;
+    }
+    if (normalizedEmail === developerEmail && !isDeveloperAuthenticated) {
       setError(
         language === 'en'
-          ? `Projects can only be created under the authorized developer E-mail (${developerEmail}).`
-          : `Создание проектов разрешено только для аккаунта разработчика (${developerEmail}).`
+          ? `To create projects under ${developerEmail}, please sign in via Developer access with your access key first.`
+          : `Для создания проекта от имени ${developerEmail} сначала выполните вход через «Доступ разработчика» с ключом доступа.`
       );
       return;
     }
@@ -138,7 +145,6 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
     setSubmitting(true);
     const regionMeta = getRegionDefaults(region, customRegion, language);
     const now = new Date().toISOString();
-    const normalizedEmail = email.trim().toLowerCase();
     const trimmedName = projectName.trim();
 
     let existingList: ProjectRecord[] = [];
@@ -275,9 +281,10 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
                 <input
                   type="email"
                   required
-                  readOnly
-                  value={developerEmail}
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#EFECE4] border border-[#D8C7A5] text-sm text-[#5C6066] cursor-not-allowed focus:outline-none"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder={t.createModal.placeholderEmail}
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#FFFFFF] border border-[#E5E0D5] focus:border-[#B88B4A] focus:outline-none text-sm text-[#1E2022] placeholder:text-[#8B8F96]"
                 />
               </div>
             </div>

@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { KeyRound, Loader2, ShieldCheck, X } from 'lucide-react';
+import { KeyRound, Loader2, Mail, ShieldCheck, X } from 'lucide-react';
 import type { AdminUserSummary, Language, ProjectRecord, UserSession } from '../types/ipds';
 import { getTranslations } from '../i18n/translations';
 import { getRuntimeServerInfo } from '../utils/clientGemini';
+import { mergeProjectRecordsList } from '../utils/projectDedup';
 import {
   fetchAllSharedAnalysesAsCreator,
   fetchAllUsersAsCreator,
+  fetchMySharedAnalyses,
   getAdminEmail,
   isFirestoreConfigured,
   verifyCreatorCredentials,
@@ -32,6 +34,7 @@ interface EmailAuthModalProps {
 export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
   isOpen,
   initialEmail = '',
+  initialMode = 'user',
   language,
   onClose,
   onAuthenticated,
@@ -46,33 +49,38 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    setEmailInput(initialEmail || '');
+    if (initialMode === 'creator') {
+      setEmailInput(initialEmail || expectedAdminEmail);
+    } else {
+      setEmailInput(initialEmail || '');
+    }
     setAdminKeyInput('');
     setError(null);
-  }, [isOpen, initialEmail]);
+  }, [isOpen, initialEmail, initialMode, expectedAdminEmail]);
 
   if (!isOpen) return null;
 
-  const handleDeveloperVerify = async (e: React.FormEvent) => {
+  const normalizedTypedEmail = emailInput.trim().toLowerCase();
+  const requiresDeveloperKey = normalizedTypedEmail === expectedAdminEmail;
+  const showDeveloperBadge = initialMode === 'creator' || requiresDeveloperKey;
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const normalizedEmail = emailInput.trim().toLowerCase();
     const trimmedKey = adminKeyInput.trim();
 
-    if (!normalizedEmail || !normalizedEmail.includes('@')) {
+    if (!normalizedEmail) {
+      setError(t.authModal.errEmpty);
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       setError(t.authModal.errEmail);
       return;
     }
 
-    if (normalizedEmail !== expectedAdminEmail) {
-      setError(
-        language === 'en'
-          ? `Access denied. Only developer account (${expectedAdminEmail}) is allowed.`
-          : `Доступ запрещён. Вход разрешён только разработчику (${expectedAdminEmail}).`
-      );
-      return;
-    }
+    const isDevAttempt = normalizedEmail === expectedAdminEmail;
 
-    if (!trimmedKey || trimmedKey.length < 4) {
+    if (isDevAttempt && !trimmedKey) {
       setError(t.authModal.creatorEnterKeyErr);
       return;
     }
@@ -82,88 +90,140 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
 
     try {
       const hasBackend = getRuntimeServerInfo().hasBackend;
-      let serverSessionToken = '';
-      let serverProjects: ProjectRecord[] = [];
+
+      if (isDevAttempt) {
+        let serverSessionToken = '';
+        let serverProjects: ProjectRecord[] = [];
+        let accessKeyHint: string | undefined;
+
+        if (hasBackend) {
+          try {
+            const res = await fetch('/api/auth/verify', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                email: normalizedEmail,
+                credential: trimmedKey,
+                mode: 'key',
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              setError(
+                data?.error ||
+                  (language === 'en'
+                    ? 'Invalid developer E-mail or access key.'
+                    : 'Неверный E-mail разработчика или ключ доступа.')
+              );
+              return;
+            }
+            serverSessionToken = String(data.sessionToken || '');
+            serverProjects = Array.isArray(data.projects) ? data.projects : [];
+            accessKeyHint = data.accessKeyHint;
+          } catch {
+            // При недоступном backend выполняется строгая локальная SHA-256 проверка ниже
+          }
+        }
+
+        const credCheck = await verifyCreatorCredentials(normalizedEmail, trimmedKey);
+        if (!credCheck.ok) {
+          setError(
+            credCheck.error ||
+              (language === 'en'
+                ? 'Invalid developer E-mail or access key.'
+                : 'Неверный E-mail разработчика или ключ доступа.')
+          );
+          return;
+        }
+
+        if (hasBackend && !serverSessionToken) {
+          setError(
+            language === 'en'
+              ? 'Unable to verify developer session on the server.'
+              : 'Не удалось подтвердить сессию разработчика на сервере.'
+          );
+          return;
+        }
+
+        let remoteProjects: ProjectRecord[] = [];
+        let remoteUsers: AdminUserSummary[] = [];
+
+        if (isFirestoreConfigured()) {
+          const [sharedRes, usersRes] = await Promise.all([
+            fetchAllSharedAnalysesAsCreator(normalizedEmail, trimmedKey),
+            fetchAllUsersAsCreator(normalizedEmail, trimmedKey),
+          ]);
+          if (sharedRes.ok) {
+            remoteProjects = sharedRes.projects;
+          }
+          remoteUsers = usersRes.users;
+        }
+
+        onAuthenticated(
+          {
+            email: normalizedEmail,
+            sessionToken: serverSessionToken || `dev_sess_${Date.now()}`,
+            accessKeyHint,
+            verifiedAt: new Date().toISOString(),
+            isAdmin: true,
+          },
+          serverProjects,
+          {
+            creatorKey: trimmedKey,
+            creatorRemoteProjects: remoteProjects,
+            creatorRemoteUsers: remoteUsers,
+          }
+        );
+        onClose();
+        return;
+      }
+
+      // Обычный вход пользователя / тестировщика по любому валидному E-mail (строгая изоляция данных)
+      let userSessionToken = '';
+      let userProjects: ProjectRecord[] = [];
       let accessKeyHint: string | undefined;
 
       if (hasBackend) {
         try {
-          const res = await fetch('/api/auth/verify', {
+          const res = await fetch('/api/auth/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              email: normalizedEmail,
-              credential: trimmedKey,
-              mode: 'key',
-            }),
+            body: JSON.stringify({ email: normalizedEmail }),
           });
           const data = await res.json();
           if (!res.ok) {
             setError(
               data?.error ||
                 (language === 'en'
-                  ? 'Invalid developer E-mail or access key.'
-                  : 'Неверный E-mail разработчика или ключ доступа.')
+                  ? 'Failed to sign in with this E-mail.'
+                  : 'Не удалось выполнить вход по указанному E-mail.')
             );
             return;
           }
-          serverSessionToken = String(data.sessionToken || '');
-          serverProjects = Array.isArray(data.projects) ? data.projects : [];
+          userSessionToken = String(data.sessionToken || '');
+          userProjects = Array.isArray(data.projects) ? data.projects : [];
           accessKeyHint = data.accessKeyHint;
         } catch {
-          // Сетевая ошибка backend (например, статический предпросмотр без Express) —
-          // переходим к строгой клиентской SHA-256 проверке ниже
+          // Если backend недоступен в статическом предпросмотре, продолжаем в клиентском режиме
         }
       }
-
-      const credCheck = await verifyCreatorCredentials(normalizedEmail, trimmedKey);
-      if (!credCheck.ok) {
-        setError(
-          credCheck.error ||
-            (language === 'en'
-              ? 'Invalid developer E-mail or access key.'
-              : 'Неверный E-mail разработчика или ключ доступа.')
-        );
-        return;
-      }
-
-      if (hasBackend && !serverSessionToken) {
-        setError(
-          language === 'en'
-            ? 'Unable to verify developer session on the server.'
-            : 'Не удалось подтвердить сессию разработчика на сервере.'
-        );
-        return;
-      }
-
-      let remoteProjects: ProjectRecord[] = [];
-      let remoteUsers: AdminUserSummary[] = [];
 
       if (isFirestoreConfigured()) {
-        const [sharedRes, usersRes] = await Promise.all([
-          fetchAllSharedAnalysesAsCreator(normalizedEmail, trimmedKey),
-          fetchAllUsersAsCreator(normalizedEmail, trimmedKey),
-        ]);
-        if (sharedRes.ok) {
-          remoteProjects = sharedRes.projects;
+        const myRes = await fetchMySharedAnalyses(normalizedEmail);
+        if (myRes.ok && myRes.projects.length > 0) {
+          userProjects = mergeProjectRecordsList(userProjects, myRes.projects);
         }
-        remoteUsers = usersRes.users;
       }
 
       onAuthenticated(
         {
           email: normalizedEmail,
-          sessionToken: serverSessionToken || `dev_sess_${Date.now()}`,
+          sessionToken: userSessionToken || `user_sess_${Date.now()}`,
           accessKeyHint,
           verifiedAt: new Date().toISOString(),
-          isAdmin: true,
+          isAdmin: false,
         },
-        serverProjects,
-        {
-          creatorKey: trimmedKey,
-          creatorRemoteProjects: remoteProjects,
-          creatorRemoteUsers: remoteUsers,
-        }
+        userProjects
       );
       onClose();
     } finally {
@@ -176,9 +236,15 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
       <div className="w-full max-w-md rounded-xl bg-[#FAF8F3] border border-[#E5E0D5] text-[#1E2022] shadow-2xl overflow-hidden">
         <div className="px-6 py-4 bg-[#16181A] border-b border-[#2A2D32] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <ShieldCheck className="w-5 h-5 text-[#C99B52]" />
+            {showDeveloperBadge ? (
+              <ShieldCheck className="w-5 h-5 text-[#C99B52]" />
+            ) : (
+              <Mail className="w-5 h-5 text-[#C99B52]" />
+            )}
             <div>
-              <h2 className="text-base font-bold text-[#FAF8F5]">{t.authModal.title}</h2>
+              <h2 className="text-base font-bold text-[#FAF8F5]">
+                {showDeveloperBadge ? t.sidebar.creatorLogin : t.authModal.title}
+              </h2>
               <p className="text-xs text-[#9A9EA6]">{t.authModal.subtitle}</p>
             </div>
           </div>
@@ -192,46 +258,58 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleDeveloperVerify(e)} className="p-6 space-y-4">
+        <form onSubmit={(e) => void handleSubmit(e)} className="p-6 space-y-4">
           {error && (
             <div className="rounded-lg bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-800">
               {error}
             </div>
           )}
 
-          <div className="rounded-lg bg-[#EFECE4] border border-[#D8C7A5] px-3.5 py-2.5 text-xs text-[#4B4333] leading-relaxed">
-            {t.authModal.creatorDbHint}
-          </div>
+          {requiresDeveloperKey && (
+            <div className="rounded-lg bg-[#EFECE4] border border-[#D8C7A5] px-3.5 py-2.5 text-xs text-[#4B4333] leading-relaxed">
+              {t.authModal.creatorDbHint}
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-semibold text-[#3A3D42] mb-1.5">
-              {t.authModal.labelCreatorEmail}
+              {requiresDeveloperKey ? t.authModal.labelCreatorEmail : t.authModal.labelEmail}
             </label>
             <input
               type="email"
               required
               autoComplete="email"
               value={emailInput}
-              onChange={(e) => setEmailInput(e.target.value)}
-              placeholder={expectedAdminEmail}
+              onChange={(e) => {
+                setEmailInput(e.target.value);
+                if (error) setError(null);
+              }}
+              placeholder={
+                initialMode === 'creator' ? expectedAdminEmail : t.createModal.placeholderEmail
+              }
               className="w-full px-3.5 py-2.5 rounded-lg bg-[#FFFFFF] border border-[#E5E0D5] focus:border-[#B88B4A] focus:outline-none text-sm text-[#1E2022]"
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[#3A3D42] mb-1.5">
-              {t.authModal.labelAdminKey}
-            </label>
-            <input
-              type="password"
-              required
-              autoComplete="current-password"
-              value={adminKeyInput}
-              onChange={(e) => setAdminKeyInput(e.target.value)}
-              placeholder={t.authModal.placeholderAdminKey}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#FFFFFF] border border-[#E5E0D5] focus:border-[#B88B4A] focus:outline-none text-sm font-mono-tabular text-[#1E2022]"
-            />
-          </div>
+          {requiresDeveloperKey && (
+            <div>
+              <label className="block text-xs font-semibold text-[#3A3D42] mb-1.5">
+                {t.authModal.labelAdminKey}
+              </label>
+              <input
+                type="password"
+                required
+                autoComplete="current-password"
+                value={adminKeyInput}
+                onChange={(e) => {
+                  setAdminKeyInput(e.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder={t.authModal.placeholderAdminKey}
+                className="w-full px-3.5 py-2.5 rounded-lg bg-[#FFFFFF] border border-[#E5E0D5] focus:border-[#B88B4A] focus:outline-none text-sm font-mono-tabular text-[#1E2022]"
+              />
+            </div>
+          )}
 
           <button
             type="submit"
@@ -240,10 +318,18 @@ export const EmailAuthModal: React.FC<EmailAuthModalProps> = ({
           >
             {loading ? (
               <Loader2 className="w-4 h-4 animate-spin text-[#F5F3EE]" />
-            ) : (
+            ) : requiresDeveloperKey ? (
               <KeyRound className="w-4 h-4 text-[#F5F3EE]" />
+            ) : (
+              <Mail className="w-4 h-4 text-[#F5F3EE]" />
             )}
-            <span>{loading ? t.authModal.checking : t.authModal.creatorVerifyBtn}</span>
+            <span>
+              {loading
+                ? t.authModal.checking
+                : requiresDeveloperKey
+                ? t.authModal.creatorVerifyBtn
+                : t.authModal.verifyBtn}
+            </span>
           </button>
         </form>
       </div>

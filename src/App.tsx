@@ -21,6 +21,7 @@ import {
   MissingGeminiKeyError,
 } from './utils/clientGemini';
 import {
+  deduplicateProjectPreviews,
   deduplicateProjects,
   mergeProjectRecordsList,
   upsertUniqueProject,
@@ -86,7 +87,14 @@ export default function App() {
     }
     return deduped;
   });
-  const [session, setSession] = useState<UserSession | null>(null);
+  const [session, setSession] = useState<UserSession | null>(() => {
+    const stored = readJsonFromStorage<UserSession | null>(LS_SESSION_KEY, null);
+    const storedEmail = stored?.email?.trim().toLowerCase() || '';
+    if (storedEmail && stored?.sessionToken?.trim() && storedEmail !== ADMIN_EMAIL) {
+      return { ...stored, email: storedEmail, isAdmin: false };
+    }
+    return null;
+  });
   const [activeProjectId, setActiveProjectId] = useState<string | null>(() =>
     routeProjectId || localStorage.getItem(LS_ACTIVE_PROJECT_KEY)
   );
@@ -102,7 +110,7 @@ export default function App() {
 
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authModalMode, setAuthModalMode] = useState<'user' | 'creator'>('creator');
+  const [authModalMode, setAuthModalMode] = useState<'user' | 'creator'>('user');
   const [authModalInitialEmail, setAuthModalInitialEmail] = useState('');
   const [pendingActionAfterAuth, setPendingActionAfterAuth] = useState<
     null | 'create' | ActiveTab
@@ -116,6 +124,22 @@ export default function App() {
   const [creatorSyncError, setCreatorSyncError] = useState<string | null>(null);
   const overrideSyncTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const firestoreConfigured = isFirestoreConfigured();
+  const [adminKeyMode] = useState<boolean>(() => {
+    try {
+      const adminParam = urlParams.get('admin');
+      if (adminParam === '1') {
+        localStorage.setItem(LS_ADMIN_KEY_MODE, '1');
+        return true;
+      }
+      if (adminParam === '0') {
+        localStorage.removeItem(LS_ADMIN_KEY_MODE);
+        return false;
+      }
+      return localStorage.getItem(LS_ADMIN_KEY_MODE) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [serverGeminiConfigured, setServerGeminiConfigured] = useState<boolean | null>(
     () => getRuntimeServerInfo().serverGeminiConfigured
   );
@@ -165,11 +189,52 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.removeItem(LS_SESSION_KEY);
-      localStorage.removeItem(LS_ADMIN_KEY_MODE);
+      if (session && !session.isAdmin && session.email.trim().toLowerCase() !== ADMIN_EMAIL) {
+        localStorage.setItem(
+          LS_SESSION_KEY,
+          JSON.stringify({ ...session, isAdmin: false })
+        );
+      } else {
+        localStorage.removeItem(LS_SESSION_KEY);
+      }
     } catch {
       // ignore storage errors
     }
+  }, [session]);
+
+  const initialSessionRef = useRef(session);
+
+  useEffect(() => {
+    const initial = initialSessionRef.current;
+    if (!initial || initial.isAdmin || initial.email.trim().toLowerCase() === ADMIN_EMAIL) {
+      return;
+    }
+    if (!getRuntimeServerInfo().hasBackend) return;
+    let cancelled = false;
+    void fetch('/api/auth/session', {
+      headers: { Authorization: `Bearer ${initial.sessionToken}` },
+    })
+      .then(async (res) => {
+        if (cancelled || res.ok) return;
+        const loginRes = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: initial.email }),
+        });
+        if (!loginRes.ok || cancelled) return;
+        const data = await loginRes.json();
+        if (data?.sessionToken && !cancelled) {
+          setSession((prev) =>
+            prev && prev.email === initial.email && !prev.isAdmin
+              ? { ...prev, sessionToken: String(data.sessionToken), isAdmin: false }
+              : prev
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -309,18 +374,14 @@ export default function App() {
     [session?.email]
   );
 
-  const isAuthenticated = Boolean(
-    session?.sessionToken &&
-      activeUserEmail &&
-      ADMIN_EMAIL &&
-      activeUserEmail === ADMIN_EMAIL &&
-      session?.isAdmin === true
+  const isAuthenticated = Boolean(session?.sessionToken && activeUserEmail);
+  const isAdmin = Boolean(
+    isAuthenticated && ADMIN_EMAIL && activeUserEmail === ADMIN_EMAIL && session?.isAdmin === true
   );
-  const isAdmin = isAuthenticated;
   const creatorDbUnlocked = firestoreConfigured
     ? Boolean(isAdmin && creatorAdminKey)
     : isAdmin;
-  const canManageGeminiKey = isAdmin;
+  const canManageGeminiKey = isAdmin || adminKeyMode;
   const adminGasConfigured = Boolean(gasWebhookUrl);
 
   const adminProjects = useMemo(
@@ -415,7 +476,19 @@ export default function App() {
     );
   }, [isAdmin, adminProjects, sharedCreatorUsers]);
 
-  const previewProjects = useMemo<PublicProjectPreview[]>(() => [], []);
+  const previewProjects = useMemo<PublicProjectPreview[]>(() => {
+    if (isAuthenticated) return [];
+    const mapped = deduplicateProjects(projects).map((p) => ({
+      id: p.id,
+      projectName: p.projectName,
+      region: p.region,
+      customRegion: p.customRegion,
+      category: p.category,
+      updatedAt: p.updatedAt,
+      hasAnalysis: Boolean(p.analysis),
+    }));
+    return deduplicateProjectPreviews(mapped).slice(0, 5);
+  }, [isAuthenticated, projects]);
 
   // Проверка соединения с Firebase Firestore при запуске
   useEffect(() => {
@@ -547,10 +620,12 @@ export default function App() {
     }
   }, [gasWebhookUrl, language, projects, session?.sessionToken]);
 
-  // Доступ к проектам открыт только после подтверждённой авторизации разработчика
+  // Строгая изоляция: пользователь видит ТОЛЬКО проекты своего E-mail
   const userProjects = useMemo(() => {
     if (!isAuthenticated || !activeUserEmail) return [];
-    return deduplicateProjects(projects);
+    return deduplicateProjects(projects).filter(
+      (p) => (p.email || '').trim().toLowerCase() === activeUserEmail
+    );
   }, [projects, isAuthenticated, activeUserEmail]);
 
   // Кросс-вкладочная синхронизация пересчитанных цифр и настроек языка/валюты между окнами
@@ -606,12 +681,18 @@ export default function App() {
     return userProjects[0] ?? null;
   }, [isAuthenticated, activeUserEmail, userProjects, activeProjectId, isAdmin, adminProjects]);
 
-  // Жёсткая защита: без авторизации разработчика терминал и панель администратора закрыты
+  // Защита от попадания на закрытые вкладки без активного подтверждённого E-mail или прав разработчика
   useEffect(() => {
-    if (!isReportRoute && !isAuthenticated && activeTab !== 'welcome') {
-      setActiveTab('welcome');
+    if (
+      !isReportRoute &&
+      !isAuthenticated &&
+      (activeTab === 'dialogue' || activeTab === 'report' || activeTab === 'admin')
+    ) {
+      setActiveTab('projects');
+    } else if (!isReportRoute && activeTab === 'admin' && !isAdmin) {
+      setActiveTab('projects');
     }
-  }, [isReportRoute, isAuthenticated, activeTab]);
+  }, [isReportRoute, isAuthenticated, activeTab, isAdmin]);
 
   const syncToSharedDatabaseNow = useCallback(
     (updated: ProjectRecord) => {
@@ -667,25 +748,15 @@ export default function App() {
   const handleProjectCreated = (
     project: ProjectRecord,
     sessionToken: string,
-    _accessKeyHint?: string
+    accessKeyHint?: string
   ) => {
-    if (!isAuthenticated || !activeUserEmail) {
-      setAuthModalInitialEmail('');
-      setAuthModalMode('creator');
-      setAuthModalOpen(true);
-      return;
-    }
-
     const normalizedEmail = project.email.trim().toLowerCase();
-    if (normalizedEmail !== ADMIN_EMAIL) {
-      setGlobalError(
-        language === 'en'
-          ? `Project creation is restricted to ${ADMIN_EMAIL}.`
-          : `Создание проектов разрешено только для ${ADMIN_EMAIL}.`
-      );
+    if (normalizedEmail === ADMIN_EMAIL && !isAdmin) {
+      openDeveloperLoginModal('create', ADMIN_EMAIL);
       return;
     }
 
+    const keepCreatorAdmin = Boolean(isAdmin && ADMIN_EMAIL && normalizedEmail === ADMIN_EMAIL);
     const nextProjects = upsertUniqueProject(projects, project);
     const userProjectCount = nextProjects.filter(
       (p) => (p.email || '').trim().toLowerCase() === normalizedEmail
@@ -700,29 +771,55 @@ export default function App() {
       event: 'project_saved',
       knownProjectsCount: Math.max(1, userProjectCount),
     });
-    if (getRuntimeServerInfo().hasBackend && session?.sessionToken) {
+
+    if (getRuntimeServerInfo().hasBackend) {
       void fetch('/api/projects', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.sessionToken}`,
+          ...(session?.sessionToken ? { Authorization: `Bearer ${session.sessionToken}` } : {}),
         },
         body: JSON.stringify({ project, gasWebhookUrl }),
-      }).catch(() => {});
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = await res.json();
+          if (data?.sessionToken) {
+            setSession((prev) =>
+              prev && prev.email === normalizedEmail
+                ? { ...prev, sessionToken: String(data.sessionToken), isAdmin: keepCreatorAdmin }
+                : {
+                    email: normalizedEmail,
+                    sessionToken: String(data.sessionToken),
+                    accessKeyHint,
+                    verifiedAt: new Date().toISOString(),
+                    isAdmin: keepCreatorAdmin,
+                  }
+            );
+          }
+        })
+        .catch(() => {});
     }
+
     setActiveProjectId(project.id);
-    if (sessionToken) {
-      setSession((prev) =>
-        prev
-          ? {
-              ...prev,
-              email: ADMIN_EMAIL,
-              sessionToken,
-              isAdmin: true,
-            }
-          : prev
-      );
+    if (!keepCreatorAdmin) {
+      setCreatorAdminKey('');
+      setSharedCreatorProjects([]);
+      setSharedCreatorUsers([]);
     }
+
+    const resolvedToken =
+      sessionToken ||
+      (session && activeUserEmail === normalizedEmail ? session.sessionToken : '') ||
+      `user_sess_${Date.now()}`;
+
+    setSession({
+      email: normalizedEmail,
+      sessionToken: resolvedToken,
+      accessKeyHint,
+      verifiedAt: new Date().toISOString(),
+      isAdmin: keepCreatorAdmin,
+    });
     setActiveTab('dialogue');
   };
 
@@ -736,15 +833,18 @@ export default function App() {
     }
   ) => {
     const verifiedEmail = newSession.email.trim().toLowerCase();
-    if (!ADMIN_EMAIL || verifiedEmail !== ADMIN_EMAIL || newSession.isAdmin !== true) {
+    const isAdminAccount = Boolean(ADMIN_EMAIL && verifiedEmail === ADMIN_EMAIL);
+
+    if (isAdminAccount && newSession.isAdmin !== true) {
       setGlobalError(
         language === 'en'
-          ? 'Access denied. Developer authorization required.'
-          : 'Доступ отклонён. Требуется авторизация разработчика.'
+          ? 'Developer key verification required for this account.'
+          : 'Для входа под аккаунтом разработчика требуется ключ доступа.'
       );
       return;
     }
 
+    const adminUser = Boolean(isAdminAccount && newSession.isAdmin === true);
     const mergedProjects = deduplicateProjects([...projects, ...localProjects]);
     const scopedUserProjects = mergedProjects.filter(
       (p) => (p.email || '').trim().toLowerCase() === verifiedEmail
@@ -756,29 +856,53 @@ export default function App() {
       knownProjectsCount: scopedUserProjects.length,
     });
 
-    setSession({ ...newSession, email: verifiedEmail, isAdmin: true });
+    setSession({ ...newSession, email: verifiedEmail, isAdmin: adminUser });
     setProjects(mergedProjects);
     setCreatorSyncError(null);
     setGlobalError(null);
 
-    setCreatorAdminKey(options?.creatorKey || '');
-    const remoteList = options?.creatorRemoteProjects || [];
-    setSharedCreatorProjects(remoteList);
-    setSharedCreatorUsers(options?.creatorRemoteUsers || []);
-    const combinedAdmin = deduplicateProjects([...mergedProjects, ...remoteList]);
-    if (combinedAdmin.length > 0 && !activeProjectId) {
-      setActiveProjectId(combinedAdmin[0].id);
-    }
-
     const pending = pendingActionAfterAuth;
     setPendingActionAfterAuth(null);
-    if (pending === 'create') {
-      setActiveTab('projects');
-      setCreateModalOpen(true);
-    } else if (pending && pending !== 'welcome') {
-      setActiveTab(pending);
+
+    if (adminUser) {
+      setCreatorAdminKey(options?.creatorKey || '');
+      const remoteList = options?.creatorRemoteProjects || [];
+      setSharedCreatorProjects(remoteList);
+      setSharedCreatorUsers(options?.creatorRemoteUsers || []);
+      const combinedAdmin = deduplicateProjects([...mergedProjects, ...remoteList]);
+      if (combinedAdmin.length > 0) {
+        setActiveProjectId(combinedAdmin[0].id);
+      }
+      if (pending === 'create') {
+        setActiveTab('projects');
+        setCreateModalOpen(true);
+      } else if (pending && pending !== 'welcome') {
+        setActiveTab(pending);
+      } else {
+        setActiveTab('admin');
+      }
+      return;
+    }
+
+    setCreatorAdminKey('');
+    setSharedCreatorProjects([]);
+    setSharedCreatorUsers([]);
+
+    if (scopedUserProjects.length > 0) {
+      setActiveProjectId(scopedUserProjects[0].id);
+      if (pending === 'dialogue' || pending === 'report') {
+        setActiveTab(pending);
+      } else {
+        setActiveTab('projects');
+      }
     } else {
-      setActiveTab('admin');
+      setActiveProjectId(null);
+      if (pending === 'create') {
+        setActiveTab('projects');
+        setCreateModalOpen(true);
+      } else {
+        setActiveTab(activeTab === 'projects' ? 'projects' : 'welcome');
+      }
     }
   };
 
@@ -816,20 +940,25 @@ export default function App() {
 
   const handleLogout = useCallback(() => {
     setPendingActionAfterAuth(null);
-    resetToUnauthenticatedState('welcome');
-  }, [resetToUnauthenticatedState]);
+    resetToUnauthenticatedState(
+      activeTab === 'dialogue' || activeTab === 'report' || activeTab === 'admin'
+        ? 'welcome'
+        : activeTab
+    );
+  }, [activeTab, resetToUnauthenticatedState]);
 
-  const handleSwitchEmail = useCallback(() => {
-    // Запрещаем смену на чужой E-mail: повторно запрашиваем ключ строго для разработчика
-    setPendingActionAfterAuth(null);
-    resetToUnauthenticatedState('welcome');
-    setAuthModalInitialEmail(ADMIN_EMAIL);
-    setAuthModalMode('creator');
-    setAuthModalOpen(true);
-  }, [resetToUnauthenticatedState]);
+  const openUserLoginModal = useCallback(
+    (pending: null | 'create' | ActiveTab = null, prefillEmail = '') => {
+      setPendingActionAfterAuth(pending);
+      setAuthModalInitialEmail(prefillEmail);
+      setAuthModalMode('user');
+      setAuthModalOpen(true);
+    },
+    []
+  );
 
   const openDeveloperLoginModal = useCallback(
-    (pending: null | 'create' | ActiveTab = null, prefillEmail = '') => {
+    (pending: null | 'create' | ActiveTab = null, prefillEmail = ADMIN_EMAIL) => {
       setPendingActionAfterAuth(pending);
       setAuthModalInitialEmail(prefillEmail);
       setAuthModalMode('creator');
@@ -838,23 +967,33 @@ export default function App() {
     []
   );
 
+  const handleSwitchEmail = useCallback(() => {
+    setPendingActionAfterAuth(null);
+    resetToUnauthenticatedState(
+      activeTab === 'dialogue' || activeTab === 'report' || activeTab === 'admin'
+        ? 'projects'
+        : activeTab
+    );
+    openUserLoginModal();
+  }, [activeTab, openUserLoginModal, resetToUnauthenticatedState]);
+
   const handleRequestCreateProject = useCallback(() => {
-    if (!isAuthenticated) {
-      openDeveloperLoginModal('create');
-      return;
-    }
     setCreateModalOpen(true);
-  }, [isAuthenticated, openDeveloperLoginModal]);
+  }, []);
 
   const handleSelectTab = useCallback(
     (tab: ActiveTab) => {
-      if (tab !== 'welcome' && !isAuthenticated) {
-        openDeveloperLoginModal(tab);
+      if (tab === 'admin' && !isAdmin) {
+        openDeveloperLoginModal('admin');
+        return;
+      }
+      if ((tab === 'dialogue' || tab === 'report') && !isAuthenticated) {
+        openUserLoginModal(tab);
         return;
       }
       setActiveTab(tab);
     },
-    [isAuthenticated, openDeveloperLoginModal]
+    [isAdmin, isAuthenticated, openDeveloperLoginModal, openUserLoginModal]
   );
 
   const handleRunAnalysis = async (targetProject: ProjectRecord) => {
@@ -1080,10 +1219,10 @@ export default function App() {
                 {!isAuthenticated && (
                   <button
                     type="button"
-                    onClick={() => openDeveloperLoginModal('report')}
+                    onClick={() => openUserLoginModal('report')}
                     className="inline-flex items-center px-5 py-2.5 rounded-lg bg-[#1A1C1F] hover:bg-[#26292E] active:bg-[#141618] border border-white/[0.22] hover:border-white/[0.36] text-[#F5F3EE] font-semibold text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1C1F]/40 transition-colors cursor-pointer"
                   >
-                    {t.sidebar.creatorLogin}
+                    {t.projects.unlockBtn}
                   </button>
                 )}
                 <a
@@ -1148,7 +1287,7 @@ export default function App() {
       <Sidebar
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
-        onOpenAuthModal={() => openDeveloperLoginModal()}
+        onOpenAuthModal={() => openUserLoginModal()}
         onOpenCreatorAuthModal={() => openDeveloperLoginModal()}
         onSwitchEmail={handleSwitchEmail}
         onLogout={handleLogout}
@@ -1161,7 +1300,7 @@ export default function App() {
         activeProject={activeProject}
         onSelectProject={(id) => {
           if (!isAuthenticated) {
-            openDeveloperLoginModal('dialogue');
+            openUserLoginModal('dialogue');
             return;
           }
           setActiveProjectId(id);
@@ -1256,10 +1395,10 @@ export default function App() {
               latestProject={activeProject}
               language={language}
               onOpenCreateModal={handleRequestCreateProject}
-              onOpenAuthModal={() => openDeveloperLoginModal()}
+              onOpenAuthModal={() => openUserLoginModal()}
               onOpenLatestProject={() => {
                 if (!isAuthenticated) {
-                  openDeveloperLoginModal('projects');
+                  openUserLoginModal('projects');
                   return;
                 }
                 if (activeProject) {
@@ -1271,7 +1410,7 @@ export default function App() {
             />
           )}
 
-          {isAuthenticated && activeTab === 'projects' && (
+          {activeTab === 'projects' && (
             <ProjectsListView
               isAuthenticated={isAuthenticated}
               activeUserEmail={activeUserEmail}
@@ -1289,7 +1428,7 @@ export default function App() {
               onRunAnalysis={(proj) => void handleRunAnalysis(proj)}
               onDeleteProject={handleDeleteProject}
               onOpenCreateModal={handleRequestCreateProject}
-              onOpenAuthModal={() => openDeveloperLoginModal()}
+              onOpenAuthModal={() => openUserLoginModal()}
             />
           )}
 
@@ -1379,16 +1518,15 @@ export default function App() {
       </div>
 
       {/* Модальные окна */}
-      {isAuthenticated && (
-        <CreateProjectModal
-          isOpen={createModalOpen}
-          defaultEmail={ADMIN_EMAIL}
-          gasWebhookUrl={gasWebhookUrl}
-          language={language}
-          onClose={() => setCreateModalOpen(false)}
-          onCreated={handleProjectCreated}
-        />
-      )}
+      <CreateProjectModal
+        isOpen={createModalOpen}
+        defaultEmail={session?.email || ''}
+        isDeveloperAuthenticated={isAdmin}
+        gasWebhookUrl={gasWebhookUrl}
+        language={language}
+        onClose={() => setCreateModalOpen(false)}
+        onCreated={handleProjectCreated}
+      />
 
       <EmailAuthModal
         isOpen={authModalOpen}
