@@ -61,6 +61,7 @@ interface AdminPanelViewProps {
   onSelectProject: (projectId: string, targetTab: 'dialogue' | 'report') => void;
   onRunAnalysis: (project: ProjectRecord) => void;
   onDeleteProject: (projectId: string) => void;
+  onDeleteUser: (email: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 type AdminSubTab = 'ready' | 'projects' | 'contacts';
@@ -87,6 +88,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   onSelectProject,
   onRunAnalysis,
   onDeleteProject,
+  onDeleteUser,
 }) => {
   const t = getTranslations(language);
   const displaySymbol = getCurrencySymbol(displayCurrency);
@@ -98,6 +100,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [regionFilter, setRegionFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [pendingDeleteUserEmail, setPendingDeleteUserEmail] = useState<string | null>(null);
+  const [deletingUserEmail, setDeletingUserEmail] = useState<string | null>(null);
+  const [deleteUserError, setDeleteUserError] = useState<string | null>(null);
   const [unlockKeyInput, setUnlockKeyInput] = useState('');
   const [unlocking, setUnlocking] = useState(false);
   const [pdfProjectId, setPdfProjectId] = useState<string | null>(null);
@@ -207,7 +212,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       totalProjects,
       analyzedCount,
       draftCount,
-      uniqueContactsCount: Math.max(uniqueEmails.size, users.length),
+      uniqueContactsCount: users.length,
       totalInvestments,
       totalMonthlyRevenue,
       avgPaybackMonths,
@@ -792,12 +797,20 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   <th className="px-3 py-2 font-semibold whitespace-nowrap">
                     {t.admin.colUserLastActivity}
                   </th>
+                  <th className="px-3 py-2 font-semibold whitespace-nowrap text-right">
+                    {t.admin.colUserAction}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E0D5]">
                 {filteredUsers.map((u) => {
                   const hasProj = u.hasProjects || u.projectCount > 0;
                   const locale = language === 'en' ? 'en-US' : 'ru-RU';
+                  const normalizedRowEmail = u.email.trim().toLowerCase();
+                  const isProtectedDeveloper =
+                    normalizedRowEmail === adminEmail.trim().toLowerCase() ||
+                    normalizedRowEmail === 'allmasters13@gmail.com';
+                  const isDeletingRow = deletingUserEmail === u.email;
                   return (
                     <tr key={u.email} className="hover:bg-[#FAF8F3] leading-snug">
                       <td className="px-3 py-2 font-mono-tabular font-semibold text-[#9A6E2E] whitespace-nowrap">
@@ -833,6 +846,30 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                           dateStyle: 'short',
                           timeStyle: 'short',
                         })}
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap text-right">
+                        {isProtectedDeveloper ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EFECE4] border border-[#D8C7A5] text-[11px] font-medium text-[#7B551F]">
+                            <ShieldCheck className="w-3 h-3 shrink-0" />
+                            <span>{t.admin.userProtectedBadge}</span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isDeletingRow}
+                            onClick={() => {
+                              setDeleteUserError(null);
+                              setPendingDeleteUserEmail(u.email);
+                            }}
+                            aria-label={`${t.admin.deleteUserAria} ${u.email}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#D8D1C3] hover:border-rose-300 text-[11px] font-medium text-[#5C6066] hover:text-rose-700 hover:bg-rose-50 disabled:opacity-50 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {isDeletingRow ? t.admin.btnDeletingUser : t.admin.btnDeleteUser}
+                            </span>
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );
@@ -1234,6 +1271,85 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {/* Окно подтверждения удаления адреса пользователя */}
+      {pendingDeleteUserEmail && (
+        <div
+          className="fixed inset-0 z-50 bg-[#16181A]/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-user-modal-title"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-[#FAF8F3] border border-[#E5E0D5] shadow-xl p-5 space-y-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 text-xs font-semibold text-rose-700">
+                <Trash2 className="w-4 h-4 shrink-0" />
+                <span>{t.admin.deleteUserModalTitle}</span>
+              </div>
+              <h4
+                id="delete-user-modal-title"
+                className="text-base font-bold text-[#1E2022] leading-snug break-all"
+              >
+                {t.admin.deleteUserModalQuestion.replace('{email}', pendingDeleteUserEmail)}
+              </h4>
+              <p className="text-xs text-[#5C6066] leading-relaxed">
+                {t.admin.deleteUserModalHint}
+              </p>
+            </div>
+
+            {deleteUserError && (
+              <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-800">
+                {deleteUserError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={Boolean(deletingUserEmail)}
+                onClick={() => {
+                  setPendingDeleteUserEmail(null);
+                  setDeleteUserError(null);
+                }}
+                className="px-3.5 py-2 rounded-lg border border-[#C9C1B2] bg-[#FFFFFF] hover:bg-[#EFECE4] text-xs font-medium text-[#3A3D42] disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                {t.admin.btnCancelDelete}
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingUserEmail)}
+                onClick={async () => {
+                  const target = pendingDeleteUserEmail;
+                  if (!target) return;
+                  setDeletingUserEmail(target);
+                  setDeleteUserError(null);
+                  try {
+                    const res = await onDeleteUser(target);
+                    if (res.ok) {
+                      setPendingDeleteUserEmail(null);
+                    } else {
+                      setDeleteUserError(
+                        res.error ||
+                          (language === 'en'
+                            ? 'Failed to remove address.'
+                            : 'Не удалось удалить адрес.')
+                      );
+                    }
+                  } finally {
+                    setDeletingUserEmail(null);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-700 hover:bg-rose-800 text-xs font-semibold text-white disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>
+                  {deletingUserEmail ? t.admin.btnDeletingUser : t.admin.btnDeleteUserConfirm}
+                </span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

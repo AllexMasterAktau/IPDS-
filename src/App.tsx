@@ -28,11 +28,13 @@ import {
 } from './utils/projectDedup';
 import {
   deleteSharedAnalysis,
+  deleteUserFromRegistryAsCreator,
   fetchAllSharedAnalysesAsCreator,
   fetchAllUsersAsCreator,
   fetchMySharedAnalyses,
   getAdminEmail,
   isFirestoreConfigured,
+  readDeletedUsersMap,
   readLocalUsersRegistry,
   recordUserActivity,
   syncProjectToSharedDb,
@@ -121,6 +123,7 @@ export default function App() {
   const [creatorAdminKey, setCreatorAdminKey] = useState<string>('');
   const [sharedCreatorProjects, setSharedCreatorProjects] = useState<ProjectRecord[]>([]);
   const [sharedCreatorUsers, setSharedCreatorUsers] = useState<AdminUserSummary[]>([]);
+  const [usersRegistryRevision, setUsersRegistryRevision] = useState(0);
   const [creatorSyncError, setCreatorSyncError] = useState<string | null>(null);
   const overrideSyncTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const firestoreConfigured = isFirestoreConfigured();
@@ -459,7 +462,18 @@ export default function App() {
       }
     }
 
+    const deletedUsersMap = readDeletedUsersMap();
+
     for (const [email, stat] of projectStats.entries()) {
+      const deletedAt = deletedUsersMap[email];
+      const deletedAfterLastProject =
+        Boolean(deletedAt) &&
+        new Date(deletedAt).getTime() >= new Date(stat.latest).getTime();
+
+      if (!map.has(email) && deletedAfterLastProject) {
+        continue;
+      }
+
       mergeEntry({
         email,
         createdAt: stat.earliest,
@@ -474,7 +488,7 @@ export default function App() {
     return Array.from(map.values()).sort(
       (a, b) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime()
     );
-  }, [isAdmin, adminProjects, sharedCreatorUsers]);
+  }, [isAdmin, adminProjects, sharedCreatorUsers, usersRegistryRevision]);
 
   const previewProjects = useMemo<PublicProjectPreview[]>(() => {
     if (isAuthenticated) return [];
@@ -554,15 +568,17 @@ export default function App() {
           } else if (res.error) {
             setCreatorSyncError(res.error);
           }
-          if (usersRes.users.length > 0) {
+          if (usersRes.ok || usersRes.users.length > 0) {
             setSharedCreatorUsers(usersRes.users);
           }
+          setUsersRegistryRevision((n) => n + 1);
         })
         .finally(() => setAdminLoading(false));
       return;
     }
     if (isAdmin) {
       setSharedCreatorUsers(readLocalUsersRegistry());
+      setUsersRegistryRevision((n) => n + 1);
     }
     setAdminLoading(false);
   }, [firestoreConfigured, isAdmin, creatorAdminKey, activeUserEmail]);
@@ -738,7 +754,8 @@ export default function App() {
             fullName: updated.fullName,
             event: 'project_saved',
             knownProjectsCount: Math.max(1, count),
-          });
+          }).then(() => setUsersRegistryRevision((n) => n + 1));
+          setUsersRegistryRevision((n) => n + 1);
         }
       }
     },
@@ -770,7 +787,8 @@ export default function App() {
       fullName: project.fullName,
       event: 'project_saved',
       knownProjectsCount: Math.max(1, userProjectCount),
-    });
+    }).then(() => setUsersRegistryRevision((n) => n + 1));
+    setUsersRegistryRevision((n) => n + 1);
 
     if (getRuntimeServerInfo().hasBackend) {
       void fetch('/api/projects', {
@@ -854,7 +872,8 @@ export default function App() {
       email: verifiedEmail,
       event: 'login',
       knownProjectsCount: scopedUserProjects.length,
-    });
+    }).then(() => setUsersRegistryRevision((n) => n + 1));
+    setUsersRegistryRevision((n) => n + 1);
 
     setSession({ ...newSession, email: verifiedEmail, isAdmin: adminUser });
     setProjects(mergedProjects);
@@ -1127,6 +1146,47 @@ export default function App() {
       );
     }
   };
+
+  const handleDeleteAdminUser = useCallback(
+    async (targetEmail: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!isAdmin || !activeUserEmail) {
+        return {
+          ok: false,
+          error:
+            language === 'en'
+              ? 'Developer authorization required.'
+              : 'Требуется авторизация разработчика.',
+        };
+      }
+      const normalizedTarget = targetEmail.trim().toLowerCase();
+      const res = await deleteUserFromRegistryAsCreator(
+        normalizedTarget,
+        activeUserEmail,
+        creatorAdminKey
+      );
+      if (!res.ok) {
+        return res;
+      }
+
+      if (getRuntimeServerInfo().hasBackend && session?.sessionToken) {
+        try {
+          await fetch(`/api/admin/users/${encodeURIComponent(normalizedTarget)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${session.sessionToken}` },
+          });
+        } catch {
+          // ignore network errors if backend offline
+        }
+      }
+
+      setSharedCreatorUsers((prev) =>
+        prev.filter((u) => u.email.trim().toLowerCase() !== normalizedTarget)
+      );
+      setUsersRegistryRevision((n) => n + 1);
+      return { ok: true };
+    },
+    [activeUserEmail, creatorAdminKey, isAdmin, language, session?.sessionToken]
+  );
 
   // ============================================================================
   // ОТДЕЛЬНОЕ ОКНО ОТЧЁТА (?view=report&projectId=...)
@@ -1499,6 +1559,7 @@ export default function App() {
               }}
               onRunAnalysis={(proj) => void handleRunAnalysis(proj)}
               onDeleteProject={handleDeleteProject}
+              onDeleteUser={handleDeleteAdminUser}
             />
           )}
         </main>

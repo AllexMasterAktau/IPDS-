@@ -29,6 +29,7 @@ const FALLBACK_ADMIN_KEY_SHA256 =
 export const FIRESTORE_COLLECTION_ANALYSES = 'ipds_shared_analyses';
 export const FIRESTORE_COLLECTION_USERS = 'ipds_users';
 const LS_LOCAL_USERS_REGISTRY = 'ipds_users_registry_v1';
+const LS_DELETED_USERS_REGISTRY = 'ipds_deleted_users_v1';
 
 export interface FirebaseEnvConfig {
   apiKey: string;
@@ -736,6 +737,51 @@ function writeLocalUsersMap(map: Record<string, SharedUserDoc>): void {
   }
 }
 
+export function readDeletedUsersMap(): Record<string, string> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(LS_DELETED_USERS_REGISTRY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeDeletedUsersMap(map: Record<string, string>): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(LS_DELETED_USERS_REGISTRY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function markUserDeletedLocally(email: string): void {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return;
+  const deletedMap = readDeletedUsersMap();
+  deletedMap[normalized] = new Date().toISOString();
+  writeDeletedUsersMap(deletedMap);
+
+  const localMap = readLocalUsersMap();
+  if (localMap[normalized]) {
+    delete localMap[normalized];
+    writeLocalUsersMap(localMap);
+  }
+}
+
+function clearDeletedUserLocally(email: string): void {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return;
+  const deletedMap = readDeletedUsersMap();
+  if (deletedMap[normalized]) {
+    delete deletedMap[normalized];
+    writeDeletedUsersMap(deletedMap);
+  }
+}
+
 export function readLocalUsersRegistry(): AdminUserSummary[] {
   const map = readLocalUsersMap();
   return Object.values(map)
@@ -757,6 +803,7 @@ export async function recordUserActivity(params: {
   const normalized = (params.email || '').trim().toLowerCase();
   if (!normalized || !normalized.includes('@')) return;
 
+  clearDeletedUserLocally(normalized);
   const nowIso = new Date().toISOString();
   const localMap = readLocalUsersMap();
   const prevLocal = localMap[normalized];
@@ -923,3 +970,70 @@ export async function fetchAllUsersAsCreator(
     };
   }
 }
+
+/**
+ * Удаляет запись учёта пользователя по E-mail из Firestore (`ipds_users`)
+ * и локального реестра строго по подтверждённым учётным данным разработчика.
+ * Сами проекты и отчёты пользователя не затрагиваются.
+ */
+export async function deleteUserFromRegistryAsCreator(
+  targetEmail: string,
+  adminEmail: string,
+  adminKey: string
+): Promise<{
+  ok: boolean;
+  error?: string;
+}> {
+  const normalizedTarget = (targetEmail || '').trim().toLowerCase();
+  const normalizedAdmin = (adminEmail || '').trim().toLowerCase();
+  const trimmedKey = (adminKey || '').trim();
+
+  if (!normalizedTarget || !normalizedTarget.includes('@')) {
+    return { ok: false, error: 'Некорректный адрес электронной почты.' };
+  }
+
+  if (
+    normalizedTarget === getAdminEmail() ||
+    normalizedTarget === FALLBACK_ADMIN_EMAIL
+  ) {
+    return { ok: false, error: 'Адрес разработчика защищён от удаления.' };
+  }
+
+  const authCheck = await verifyCreatorCredentials(normalizedAdmin, trimmedKey);
+  if (!authCheck.ok) {
+    return {
+      ok: false,
+      error: authCheck.error || 'Неверный E-mail разработчика или ключ доступа.',
+    };
+  }
+
+  const db = getFirestoreDb();
+  if (db) {
+    const docId = userDocIdFromEmail(normalizedTarget);
+    const docRef = doc(db, FIRESTORE_COLLECTION_USERS, docId);
+    try {
+      await deleteDoc(docRef);
+    } catch (err) {
+      const errMsg = logFirestoreError(
+        err,
+        OperationType.DELETE,
+        `${FIRESTORE_COLLECTION_USERS}/${docId}`
+      );
+      if (
+        errMsg.includes('permission-denied') ||
+        errMsg.includes('Missing or insufficient permissions')
+      ) {
+        return {
+          ok: false,
+          error:
+            'Нет прав удаления в Firebase Firestore (ipds_users). Обновите правила безопасности (allow delete: if true;).',
+        };
+      }
+      return { ok: false, error: errMsg };
+    }
+  }
+
+  markUserDeletedLocally(normalizedTarget);
+  return { ok: true };
+}
+

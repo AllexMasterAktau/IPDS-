@@ -82,7 +82,7 @@ service cloud.firestore {
     match /ipds_users/{userId} {
       allow read: if true;
       allow create, update: if isValidUserActivity();
-      allow delete: if false;
+      allow delete: if true;
     }
 
     // Проверка соединения при старте терминала

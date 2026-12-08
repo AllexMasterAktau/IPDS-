@@ -39,6 +39,7 @@ export interface SessionRecord {
 
 interface StoreShape {
   users: Record<string, UserAccountRecord>;
+  deletedUsers?: Record<string, string>;
   sessions: Record<string, SessionRecord>;
   otps: Record<string, OtpChallengeRecord>;
   projects: Record<string, ProjectRecord>;
@@ -46,6 +47,7 @@ interface StoreShape {
 
 const DEFAULT_STORE: StoreShape = {
   users: {},
+  deletedUsers: {},
   sessions: {},
   otps: {},
   projects: {},
@@ -95,6 +97,7 @@ function readStore(): StoreShape {
     const parsed = JSON.parse(raw) as Partial<StoreShape>;
     return {
       users: parsed.users ?? {},
+      deletedUsers: parsed.deletedUsers ?? {},
       sessions: parsed.sessions ?? {},
       otps: parsed.otps ?? {},
       projects: parsed.projects ?? {},
@@ -140,6 +143,10 @@ export function ensureUserSession(email: string): {
     store.users[normalized] = user;
   } else {
     user.lastLoginAt = now;
+  }
+
+  if (store.deletedUsers && store.deletedUsers[normalized]) {
+    delete store.deletedUsers[normalized];
   }
 
   const token = `sess_${crypto.randomBytes(24).toString('hex')}`;
@@ -296,14 +303,18 @@ export function upsertProjectRecord(project: ProjectRecord): ProjectRecord {
   const store = readStore();
   const now = new Date().toISOString();
   const existing = store.projects[project.id];
+  const normalizedAuthor = normalizeEmail(project.email);
   const saved: ProjectRecord = {
     ...existing,
     ...project,
-    email: normalizeEmail(project.email),
+    email: normalizedAuthor,
     createdAt: existing?.createdAt ?? project.createdAt ?? now,
     updatedAt: now,
   };
   store.projects[saved.id] = saved;
+  if (store.deletedUsers && store.deletedUsers[normalizedAuthor]) {
+    delete store.deletedUsers[normalizedAuthor];
+  }
   writeStore(store);
   return saved;
 }
@@ -332,9 +343,34 @@ export function getAllProjectsForAdmin(): ProjectRecord[] {
   );
 }
 
+export function deleteUserByEmailForAdmin(targetEmail: string): {
+  ok: boolean;
+  reason?: string;
+} {
+  const normalized = normalizeEmail(targetEmail);
+  if (!normalized || !normalized.includes('@')) {
+    return { ok: false, reason: 'Некорректный адрес электронной почты.' };
+  }
+  if (isAdminEmail(normalized) || normalized === FALLBACK_ADMIN_EMAIL) {
+    return { ok: false, reason: 'Адрес разработчика защищён от удаления.' };
+  }
+
+  const store = readStore();
+  if (store.users[normalized]) {
+    delete store.users[normalized];
+  }
+  if (!store.deletedUsers) {
+    store.deletedUsers = {};
+  }
+  store.deletedUsers[normalized] = new Date().toISOString();
+  writeStore(store);
+  return { ok: true };
+}
+
 export function getAllUsersForAdmin(): AdminUserSummary[] {
   const store = readStore();
   const map = new Map<string, AdminUserSummary>();
+  const deletedUsers = store.deletedUsers ?? {};
 
   for (const user of Object.values(store.users)) {
     const email = normalizeEmail(user.email);
@@ -355,7 +391,13 @@ export function getAllUsersForAdmin(): AdminUserSummary[] {
     const existing = map.get(email);
     const createdAt = project.createdAt || project.updatedAt;
     const lastActivityAt = project.updatedAt || project.createdAt;
+    const deletedAt = deletedUsers[email];
+    const deletedAfterLastProject =
+      Boolean(deletedAt) &&
+      new Date(deletedAt).getTime() >= new Date(lastActivityAt).getTime();
+
     if (!existing) {
+      if (deletedAfterLastProject) continue;
       map.set(email, {
         email,
         createdAt,

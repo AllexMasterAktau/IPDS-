@@ -12,6 +12,7 @@ import {
 import {
   ADMIN_EMAIL,
   deleteProjectById,
+  deleteUserByEmailForAdmin,
   getAllProjectsForAdmin,
   getAllUsersForAdmin,
   getProjectById,
@@ -702,6 +703,23 @@ async function startServer() {
       adminEmail: ADMIN_EMAIL,
       gasConfigured: Boolean(DEFAULT_GAS_WEBHOOK_URL),
       projects: getAllProjectsForAdmin(),
+      users: getAllUsersForAdmin(),
+    });
+  });
+
+  app.delete('/api/admin/users/:email', (req, res) => {
+    const token = extractBearerToken(req);
+    const sessionData = getUserBySessionToken(token);
+    if (!sessionData || !sessionData.isAdmin || !isAdminEmail(sessionData.email)) {
+      return res.status(403).json({ error: 'Доступ разрешён только разработчику.' });
+    }
+    const targetEmail = decodeURIComponent(String(req.params.email || ''));
+    const result = deleteUserByEmailForAdmin(targetEmail);
+    if (!result.ok) {
+      return res.status(400).json({ ok: false, error: result.reason || 'Не удалось удалить адрес.' });
+    }
+    return res.json({
+      ok: true,
       users: getAllUsersForAdmin(),
     });
   });
