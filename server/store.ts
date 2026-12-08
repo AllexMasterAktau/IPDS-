@@ -1,263 +1,252 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { ProjectRecord, PublicProjectPreview } from '../src/types/ipds';
+import type { AdminUserSummary, ProjectRecord, PublicProjectPreview } from '../src/types/ipds';
 
-export interface StoredUserAccount {
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const STORE_FILE = path.join(DATA_DIR, 'ipds-store.json');
+const FALLBACK_ADMIN_EMAIL = 'allmasters13@gmail.com';
+// SHA-256 хэш ключа разработчика (4195) при отсутствии ADMIN_KEY / VITE_ADMIN_KEY
+const FALLBACK_ADMIN_KEY_SHA256 =
+  'a2730bca63eff58682d6bfca28d39fa7862c99e0340413cba489ce86d989a4d1';
+
+export const ADMIN_EMAIL = (
+  (process.env.ADMIN_EMAIL || process.env.VITE_ADMIN_EMAIL || FALLBACK_ADMIN_EMAIL)
+    .trim()
+    .toLowerCase() || FALLBACK_ADMIN_EMAIL
+);
+
+export interface UserAccountRecord {
   email: string;
   accessKeyHash: string;
   accessKeyHint: string;
-  otpCode: string | null;
-  otpExpiresAt: number | null;
-  sessions: string[];
+  createdAt: string;
+  lastLoginAt: string;
+}
+
+export interface OtpChallengeRecord {
+  email: string;
+  code: string;
+  expiresAt: number;
+}
+
+export interface SessionRecord {
+  token: string;
+  email: string;
   createdAt: string;
 }
 
-interface StoreData {
-  users: Record<string, StoredUserAccount>;
+interface StoreShape {
+  users: Record<string, UserAccountRecord>;
+  sessions: Record<string, SessionRecord>;
+  otps: Record<string, OtpChallengeRecord>;
   projects: Record<string, ProjectRecord>;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
-const STORE_PATH = path.join(DATA_DIR, 'ipds-store.json');
+const DEFAULT_STORE: StoreShape = {
+  users: {},
+  sessions: {},
+  otps: {},
+  projects: {},
+};
 
-function ensureStoreFile(): void {
+function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
-  if (!fs.existsSync(STORE_PATH)) {
-    const initial: StoreData = { users: {}, projects: {} };
-    fs.writeFileSync(STORE_PATH, JSON.stringify(initial, null, 2), 'utf-8');
-  }
 }
-
-function readStore(): StoreData {
-  ensureStoreFile();
-  try {
-    const raw = fs.readFileSync(STORE_PATH, 'utf-8');
-    const parsed = JSON.parse(raw) as StoreData;
-    return {
-      users: parsed.users ?? {},
-      projects: parsed.projects ?? {},
-    };
-  } catch {
-    return { users: {}, projects: {} };
-  }
-}
-
-function writeStore(data: StoreData): void {
-  ensureStoreFile();
-  const tmpPath = `${STORE_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
-  fs.renameSync(tmpPath, STORE_PATH);
-}
-
-export const ADMIN_EMAIL = 'allmasters13@gmail.com';
 
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
-export function isAdminEmail(email: string | null | undefined): boolean {
-  if (!email) return false;
+export function isAdminEmail(email: string): boolean {
   return normalizeEmail(email) === ADMIN_EMAIL;
 }
 
-function hashSecret(value: string): string {
-  return crypto.createHash('sha256').update(value.trim()).digest('hex');
+function sha256Buffer(value: string): Buffer {
+  return crypto.createHash('sha256').update(value, 'utf8').digest();
 }
 
-function generatePersonalAccessKey(): string {
-  const partA = crypto.randomBytes(2).toString('hex').toUpperCase();
-  const partB = crypto.randomBytes(2).toString('hex').toUpperCase();
-  return `IPDS-${partA}-${partB}`;
+function sha256(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
-function generateSessionToken(): string {
-  return crypto.randomBytes(24).toString('hex');
+export function verifyDeveloperKey(credential: string): boolean {
+  const trimmed = credential.trim();
+  if (!trimmed) return false;
+  const envKey = (process.env.ADMIN_KEY || process.env.VITE_ADMIN_KEY || '').trim();
+  const inputDigest = sha256Buffer(trimmed);
+  const expectedDigest = envKey
+    ? sha256Buffer(envKey)
+    : Buffer.from(FALLBACK_ADMIN_KEY_SHA256, 'hex');
+  if (inputDigest.length !== expectedDigest.length) return false;
+  return crypto.timingSafeEqual(inputDigest, expectedDigest);
 }
 
-export function ensureUserAndSession(emailRaw: string): {
-  user: StoredUserAccount;
+function readStore(): StoreShape {
+  try {
+    ensureDataDir();
+    if (!fs.existsSync(STORE_FILE)) {
+      return structuredClone(DEFAULT_STORE);
+    }
+    const raw = fs.readFileSync(STORE_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<StoreShape>;
+    return {
+      users: parsed.users ?? {},
+      sessions: parsed.sessions ?? {},
+      otps: parsed.otps ?? {},
+      projects: parsed.projects ?? {},
+    };
+  } catch {
+    return structuredClone(DEFAULT_STORE);
+  }
+}
+
+function writeStore(store: StoreShape): void {
+  ensureDataDir();
+  fs.writeFileSync(STORE_FILE, JSON.stringify(store, null, 2), 'utf-8');
+}
+
+export function ensureDeveloperSession(email: string): {
+  user: UserAccountRecord;
   sessionToken: string;
-  newlyGeneratedKey: string | null;
 } {
-  const email = normalizeEmail(emailRaw);
-  const store = readStore();
-  let user = store.users[email];
-  let newlyGeneratedKey: string | null = null;
-
-  if (!user) {
-    newlyGeneratedKey = generatePersonalAccessKey();
-    user = {
-      email,
-      accessKeyHash: hashSecret(newlyGeneratedKey),
-      accessKeyHint: `${newlyGeneratedKey.slice(0, 7)}••••${newlyGeneratedKey.slice(-2)}`,
-      otpCode: null,
-      otpExpiresAt: null,
-      sessions: [],
-      createdAt: new Date().toISOString(),
-    };
+  const normalized = normalizeEmail(email);
+  if (!isAdminEmail(normalized)) {
+    throw new Error('Доступ разрешён только разработчику.');
   }
 
-  const sessionToken = generateSessionToken();
-  user.sessions = [...user.sessions.slice(-14), sessionToken];
-  store.users[email] = user;
-  writeStore(store);
+  const store = readStore();
+  let user = store.users[normalized];
+  const now = new Date().toISOString();
 
-  return { user, sessionToken, newlyGeneratedKey };
+  if (!user) {
+    user = {
+      email: normalized,
+      accessKeyHash: FALLBACK_ADMIN_KEY_SHA256,
+      accessKeyHint: 'Ключ разработчика',
+      createdAt: now,
+      lastLoginAt: now,
+    };
+    store.users[normalized] = user;
+  } else {
+    user.lastLoginAt = now;
+  }
+
+  const token = `sess_${crypto.randomBytes(24).toString('hex')}`;
+  store.sessions[token] = {
+    token,
+    email: normalized,
+    createdAt: now,
+  };
+
+  writeStore(store);
+  return { user, sessionToken: token };
 }
 
-export function createOtpForEmail(emailRaw: string): {
-  exists: boolean;
-  email: string;
-  otpCode: string;
-  expiresInMinutes: number;
-} {
-  const email = normalizeEmail(emailRaw);
-  const store = readStore();
-  let user = store.users[email];
-  const exists = Boolean(user);
-
-  if (!user) {
-    const fallbackKey = generatePersonalAccessKey();
-    user = {
-      email,
-      accessKeyHash: hashSecret(fallbackKey),
-      accessKeyHint: `${fallbackKey.slice(0, 7)}••••${fallbackKey.slice(-2)}`,
-      otpCode: null,
-      otpExpiresAt: null,
-      sessions: [],
-      createdAt: new Date().toISOString(),
-    };
-  }
-
-  const otpNum = crypto.randomInt(100000, 999999);
-  const otpCode = String(otpNum);
-  user.otpCode = otpCode;
-  user.otpExpiresAt = Date.now() + 10 * 60 * 1000;
-  store.users[email] = user;
-  writeStore(store);
-
-  return {
-    exists,
-    email,
-    otpCode,
-    expiresInMinutes: 10,
-  };
+export function createOtpForEmail(_email: string): never {
+  throw new Error('Вход по одноразовому коду отключён. Доступ разрешён только разработчику.');
 }
 
 export function verifyAccessForEmail(
-  emailRaw: string,
-  credential: string,
-  mode: 'otp' | 'key'
+  email: string,
+  credential: string
 ): {
   valid: boolean;
   reason?: string;
   sessionToken?: string;
   accessKeyHint?: string;
-  projects?: ProjectRecord[];
   isAdmin?: boolean;
+  projects?: ProjectRecord[];
 } {
-  const email = normalizeEmail(emailRaw);
+  const normalized = normalizeEmail(email);
+  const cleanCred = credential.trim();
+
+  if (!isAdminEmail(normalized) || !verifyDeveloperKey(cleanCred)) {
+    return {
+      valid: false,
+      reason: 'Неверный E-mail или ключ доступа. Доступ разрешён только разработчику.',
+    };
+  }
+
+  const { user, sessionToken } = ensureDeveloperSession(normalized);
   const store = readStore();
-  const user = store.users[email];
-
-  if (!user) {
-    return { valid: false, reason: 'Проекты для указанного E-mail пока не найдены.' };
-  }
-
-  const trimmed = credential.trim();
-  if (!trimmed) {
-    return { valid: false, reason: 'Введите код подтверждения или персональный ключ доступа.' };
-  }
-
-  if (mode === 'otp') {
-    if (!user.otpCode || !user.otpExpiresAt) {
-      return { valid: false, reason: 'Одноразовый код не запрашивался. Запросите новый код.' };
-    }
-    if (Date.now() > user.otpExpiresAt) {
-      return { valid: false, reason: 'Срок действия кода истёк. Запросите новый код.' };
-    }
-    if (user.otpCode !== trimmed) {
-      return { valid: false, reason: 'Неверный код подтверждения.' };
-    }
-    user.otpCode = null;
-    user.otpExpiresAt = null;
-  } else {
-    if (hashSecret(trimmed.toUpperCase()) !== user.accessKeyHash) {
-      return { valid: false, reason: 'Неверный персональный ключ доступа.' };
-    }
-  }
-
-  const sessionToken = generateSessionToken();
-  user.sessions = [...user.sessions.slice(-14), sessionToken];
-  store.users[email] = user;
-  writeStore(store);
-
-  const projects = Object.values(store.projects)
-    .filter((p) => normalizeEmail(p.email) === email)
-    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  const projects = Object.values(store.projects).sort(
+    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+  );
 
   return {
     valid: true,
     sessionToken,
     accessKeyHint: user.accessKeyHint,
+    isAdmin: true,
     projects,
-    isAdmin: isAdminEmail(email),
   };
 }
 
 export function getUserBySessionToken(token: string | undefined): {
   email: string;
-  accessKeyHint: string;
-  projects: ProjectRecord[];
+  accessKeyHint?: string;
   isAdmin: boolean;
+  projects: ProjectRecord[];
 } | null {
-  if (!token) return null;
+  if (!token || !token.startsWith('sess_')) return null;
   const store = readStore();
-  const found = Object.values(store.users).find((u) => u.sessions.includes(token));
-  if (!found) return null;
+  const sess = store.sessions[token];
+  if (!sess || !isAdminEmail(sess.email)) return null;
 
-  const projects = Object.values(store.projects)
-    .filter((p) => normalizeEmail(p.email) === normalizeEmail(found.email))
-    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  const user = store.users[sess.email];
+  const projects = Object.values(store.projects).sort(
+    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+  );
 
   return {
-    email: found.email,
-    accessKeyHint: found.accessKeyHint,
+    email: sess.email,
+    accessKeyHint: user?.accessKeyHint,
+    isAdmin: true,
     projects,
-    isAdmin: isAdminEmail(found.email),
   };
+}
+
+export function revokeSessionToken(token: string | undefined): void {
+  if (!token) return;
+  const store = readStore();
+  if (store.sessions[token]) {
+    delete store.sessions[token];
+    writeStore(store);
+  }
 }
 
 export function upsertProjectRecord(project: ProjectRecord): ProjectRecord {
   const store = readStore();
-  const updated: ProjectRecord = {
+  const now = new Date().toISOString();
+  const existing = store.projects[project.id];
+  const saved: ProjectRecord = {
+    ...existing,
     ...project,
     email: normalizeEmail(project.email),
-    updatedAt: new Date().toISOString(),
+    createdAt: existing?.createdAt ?? project.createdAt ?? now,
+    updatedAt: now,
   };
-  store.projects[updated.id] = updated;
+  store.projects[saved.id] = saved;
   writeStore(store);
-  return updated;
+  return saved;
 }
 
-export function getProjectById(projectId: string): ProjectRecord | null {
+export function getProjectById(id: string): ProjectRecord | null {
   const store = readStore();
-  return store.projects[projectId] ?? null;
+  return store.projects[id] ?? null;
 }
 
-export function deleteProjectById(projectId: string, email: string): boolean {
+export function deleteProjectById(id: string, requesterEmail: string): boolean {
   const store = readStore();
-  const existing = store.projects[projectId];
-  if (
-    !existing ||
-    (normalizeEmail(existing.email) !== normalizeEmail(email) && !isAdminEmail(email))
-  ) {
+  const existing = store.projects[id];
+  if (!existing) return false;
+  if (!isAdminEmail(requesterEmail) && normalizeEmail(existing.email) !== normalizeEmail(requesterEmail)) {
     return false;
   }
-  delete store.projects[projectId];
+  delete store.projects[id];
   writeStore(store);
   return true;
 }
@@ -269,24 +258,57 @@ export function getAllProjectsForAdmin(): ProjectRecord[] {
   );
 }
 
-export function getAllUsersForAdmin(): Array<{
-  email: string;
-  createdAt: string;
-  projectCount: number;
-}> {
+export function getAllUsersForAdmin(): AdminUserSummary[] {
   const store = readStore();
-  const counts = new Map<string, number>();
-  for (const p of Object.values(store.projects)) {
-    const em = normalizeEmail(p.email);
-    counts.set(em, (counts.get(em) ?? 0) + 1);
+  const map = new Map<string, AdminUserSummary>();
+
+  for (const user of Object.values(store.users)) {
+    const email = normalizeEmail(user.email);
+    if (!email) continue;
+    map.set(email, {
+      email,
+      createdAt: user.createdAt,
+      lastActivityAt: user.lastLoginAt || user.createdAt,
+      projectCount: 0,
+      hasLoggedIn: true,
+      hasProjects: false,
+    });
   }
-  return Object.values(store.users)
-    .map((u) => ({
-      email: u.email,
-      createdAt: u.createdAt,
-      projectCount: counts.get(normalizeEmail(u.email)) ?? 0,
-    }))
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  for (const project of Object.values(store.projects)) {
+    const email = normalizeEmail(project.email);
+    if (!email) continue;
+    const existing = map.get(email);
+    const createdAt = project.createdAt || project.updatedAt;
+    const lastActivityAt = project.updatedAt || project.createdAt;
+    if (!existing) {
+      map.set(email, {
+        email,
+        createdAt,
+        lastActivityAt,
+        projectCount: 1,
+        hasLoggedIn: true,
+        hasProjects: true,
+        fullName: project.fullName?.trim() || undefined,
+      });
+    } else {
+      existing.projectCount += 1;
+      existing.hasProjects = true;
+      if (new Date(createdAt).getTime() < new Date(existing.createdAt).getTime()) {
+        existing.createdAt = createdAt;
+      }
+      if (new Date(lastActivityAt).getTime() > new Date(existing.lastActivityAt).getTime()) {
+        existing.lastActivityAt = lastActivityAt;
+      }
+      if (!existing.fullName && project.fullName?.trim()) {
+        existing.fullName = project.fullName.trim();
+      }
+    }
+  }
+
+  return Array.from(map.values()).sort(
+    (a, b) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime()
+  );
 }
 
 export function getPublicProjectPreviews(limit = 5): PublicProjectPreview[] {
@@ -303,4 +325,8 @@ export function getPublicProjectPreviews(limit = 5): PublicProjectPreview[] {
       updatedAt: p.updatedAt,
       hasAnalysis: Boolean(p.analysis),
     }));
+}
+
+export function maskSecret(value: string): string {
+  return sha256(value).slice(0, 8);
 }

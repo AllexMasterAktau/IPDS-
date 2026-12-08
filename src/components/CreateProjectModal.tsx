@@ -1,8 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Check, Copy, FileText, Info, Lock, Trash2, Upload, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { FileText, Info, Lock, Trash2, Upload, X } from 'lucide-react';
 import type { Language, LocalDocumentDigest, ProjectRecord, RegionPreset } from '../types/ipds';
 import { getTranslations } from '../i18n/translations';
 import { getRegionDefaults } from '../utils/financialModel';
+import { getAdminEmail } from '../utils/sharedDatabase';
 import {
   ACCEPTED_LOCAL_FILE_TYPES,
   formatFileSize,
@@ -41,8 +42,9 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
   onCreated,
 }) => {
   const t = getTranslations(language);
+  const developerEmail = getAdminEmail();
   const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState(defaultEmail);
+  const [email, setEmail] = useState(developerEmail);
   const [projectName, setProjectName] = useState('');
   const [region, setRegion] = useState<RegionPreset>('Казахстан');
   const [customRegion, setCustomRegion] = useState('');
@@ -56,15 +58,15 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
   const [parsingFiles, setParsingFiles] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [createdNotice, setCreatedNotice] = useState<{
-    project: ProjectRecord;
-    sessionToken: string;
-    accessKeyHint?: string;
-    newlyGeneratedKey: string;
-  } | null>(null);
-  const [copiedKey, setCopiedKey] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setEmail(developerEmail);
+      setError(null);
+    }
+  }, [isOpen, developerEmail]);
 
   const existingDuplicate = useMemo(() => {
     if (!isOpen || !projectName.trim()) return null;
@@ -120,8 +122,12 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
       setError(t.createModal.errRequired);
       return;
     }
-    if (!email.includes('@')) {
-      setError(t.createModal.errEmail);
+    if (email.trim().toLowerCase() !== developerEmail) {
+      setError(
+        language === 'en'
+          ? `Projects can only be created under the authorized developer E-mail (${developerEmail}).`
+          : `Создание проектов разрешено только для аккаунта разработчика (${developerEmail}).`
+      );
       return;
     }
     if (region === 'Свой вариант' && !customRegion.trim()) {
@@ -195,13 +201,6 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
           updatedAt: now,
         };
 
-    const sessionToken = `local_sess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const newlyGeneratedKey =
-      'IPDS-' +
-      Math.random().toString(36).slice(2, 8).toUpperCase() +
-      '-' +
-      Math.random().toString(36).slice(2, 6).toUpperCase();
-
     try {
       const updatedList = upsertUniqueProject(existingList, savedProject);
       localStorage.setItem('ipds_projects_v1', JSON.stringify(updatedList));
@@ -210,12 +209,7 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
     }
 
     setSubmitting(false);
-    onCreated(
-      savedProject,
-      sessionToken,
-      'KEY-' + savedProject.email.slice(0, 4).toUpperCase(),
-      newlyGeneratedKey
-    );
+    onCreated(savedProject, '', undefined, null);
     resetAndClose();
   };
 
@@ -230,27 +224,8 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
     setOkedCode('');
     setComment('');
     setDocuments([]);
-    setCreatedNotice(null);
     setError(null);
     onClose();
-  };
-
-  const handleContinueAfterKey = () => {
-    if (!createdNotice) return;
-    onCreated(
-      createdNotice.project,
-      createdNotice.sessionToken,
-      createdNotice.accessKeyHint,
-      createdNotice.newlyGeneratedKey
-    );
-    resetAndClose();
-  };
-
-  const handleCopyKey = async () => {
-    if (!createdNotice) return;
-    await navigator.clipboard.writeText(createdNotice.newlyGeneratedKey).catch(() => {});
-    setCopiedKey(true);
-    setTimeout(() => setCopiedKey(false), 2000);
   };
 
   return (
@@ -271,53 +246,7 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
           </button>
         </div>
 
-        {createdNotice ? (
-          <div className="p-6 space-y-5">
-            <div className="rounded-xl bg-[#EFECE4] border border-[#D8C7A5] p-5 space-y-3">
-              <div className="text-sm font-semibold text-[#9A6E2E]">
-                {t.createModal.keyNoticeTitle}
-              </div>
-              <p className="text-sm text-[#1E2022] leading-relaxed">
-                {t.createModal.keyNoticeBodyBefore}{' '}
-                <span className="font-semibold text-[#1E2022]">{createdNotice.project.email}</span>{' '}
-                {t.createModal.keyNoticeBodyAfter}
-              </p>
-              <div className="flex items-center justify-between gap-3 bg-[#FFFFFF] border border-[#D8C7A5] rounded-lg px-4 py-3">
-                <span className="font-mono-tabular text-base font-semibold text-[#9A6E2E] tracking-wider">
-                  {createdNotice.newlyGeneratedKey}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleCopyKey}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#1A1C1F] hover:bg-[#26292E] active:bg-[#141618] border border-white/[0.22] hover:border-white/[0.36] text-xs font-medium text-[#F5F3EE] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1C1F]/40 cursor-pointer transition-colors"
-                >
-                  {copiedKey ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>{t.createModal.copied}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5 text-[#F5F3EE]" />
-                      <span>{t.createModal.copyKey}</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={handleContinueAfterKey}
-                className="px-5 py-2.5 rounded-lg bg-[#1A1C1F] hover:bg-[#26292E] active:bg-[#141618] border border-white/[0.22] hover:border-white/[0.36] text-[#F5F3EE] font-semibold text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1A1C1F]/40 cursor-pointer transition-colors"
-              >
-                {t.createModal.continueBtn}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <form onSubmit={handleSubmit} className="p-6 space-y-5">
+        <form onSubmit={handleSubmit} className="p-6 space-y-5">
             {error && (
               <div className="rounded-lg bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-800">
                 {error}
@@ -346,10 +275,9 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
                 <input
                   type="email"
                   required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder={t.createModal.placeholderEmail}
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#FFFFFF] border border-[#E5E0D5] focus:border-[#B88B4A] focus:outline-none text-sm text-[#1E2022] placeholder:text-[#8B8F96]"
+                  readOnly
+                  value={developerEmail}
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#EFECE4] border border-[#D8C7A5] text-sm text-[#5C6066] cursor-not-allowed focus:outline-none"
                 />
               </div>
             </div>
@@ -597,7 +525,6 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
               </div>
             </div>
           </form>
-        )}
       </div>
     </div>
   );

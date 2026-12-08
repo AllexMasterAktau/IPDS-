@@ -22,9 +22,9 @@ import type {
 } from '../types/ipds';
 
 const FALLBACK_ADMIN_EMAIL = 'allmasters13@gmail.com';
-// SHA-256 хэш надёжного резервного ключа администратора (при отсутствии VITE_ADMIN_KEY в сборке)
+// SHA-256 хэш ключа доступа разработчика (при отсутствии VITE_ADMIN_KEY в сборке)
 const FALLBACK_ADMIN_KEY_SHA256 =
-  '2dcdba3b101fd3e530f79fa6178e6471a6dea8c19f44fde9ea78c4998cab1069';
+  'a2730bca63eff58682d6bfca28d39fa7862c99e0340413cba489ce86d989a4d1';
 
 export const FIRESTORE_COLLECTION_ANALYSES = 'ipds_shared_analyses';
 export const FIRESTORE_COLLECTION_USERS = 'ipds_users';
@@ -525,11 +525,17 @@ export async function verifyCreatorCredentials(
   const expectedEmail = getAdminEmail();
 
   if (!normalizedEmail || !timingSafeEqualStrings(normalizedEmail, expectedEmail)) {
-    return { ok: false, error: 'Неверный E-mail разработчика или ключ администратора.' };
+    return {
+      ok: false,
+      error: `Доступ разрешён только разработчику (${expectedEmail}). Неверный E-mail или ключ доступа.`,
+    };
   }
 
   if (!trimmedKey) {
-    return { ok: false, error: 'Неверный E-mail разработчика или ключ администратора.' };
+    return {
+      ok: false,
+      error: 'Укажите E-mail разработчика и ключ доступа.',
+    };
   }
 
   const envAdminKey = readViteEnv('VITE_ADMIN_KEY');
@@ -538,7 +544,10 @@ export async function verifyCreatorCredentials(
     : timingSafeEqualStrings(await sha256Hex(trimmedKey), FALLBACK_ADMIN_KEY_SHA256);
 
   if (!keyMatches) {
-    return { ok: false, error: 'Неверный E-mail разработчика или ключ администратора.' };
+    return {
+      ok: false,
+      error: 'Неверный E-mail разработчика или ключ доступа.',
+    };
   }
 
   return { ok: true };
